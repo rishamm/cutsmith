@@ -1,0 +1,8 @@
+.git
+**/__pycache__
+.pytest_cache
+demo
+tests
+*.mp4
+*.mov
+train.jsonl

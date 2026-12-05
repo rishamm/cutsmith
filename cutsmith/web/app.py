@@ -9,8 +9,11 @@ Long work (analysis, planning, rendering) runs as background jobs the page polls
 """
 from __future__ import annotations
 
+import base64
 import json
+import os
 import re
+import secrets
 import shutil
 import threading
 import time
@@ -20,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -38,6 +41,32 @@ STATIC = Path(__file__).parent / "static"
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}
 
 app = FastAPI(title="Cutsmith")
+
+
+@app.middleware("http")
+async def password_gate(request: Request, call_next):
+    """Optional shared password (HTTP Basic auth) for hosted test deployments.
+    Set CUTSMITH_PASSWORD to turn it on; any username works. Use HTTPS when hosting.
+    This is a stopgap until real user accounts exist."""
+    password = os.environ.get("CUTSMITH_PASSWORD")
+    if password and request.url.path != "/healthz":
+        ok = False
+        header = request.headers.get("authorization", "")
+        if header.lower().startswith("basic "):
+            try:
+                _, _, given = base64.b64decode(header[6:]).decode().partition(":")
+                ok = secrets.compare_digest(given.encode(), password.encode())
+            except Exception:
+                ok = False
+        if not ok:
+            return Response("Password required", status_code=401,
+                            headers={"WWW-Authenticate": 'Basic realm="Cutsmith"'})
+    return await call_next(request)
+
+
+@app.get("/healthz")
+def healthz():
+    return {"ok": True}
 _pool = ThreadPoolExecutor(max_workers=2)
 _jobs: dict[str, dict] = {}
 _lock = threading.Lock()

@@ -1,5 +1,7 @@
 # Cutsmith (prototype)
 
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/rishamm/cutsmith)
+
 Prompt-driven video editing: describe the edit, get a cut, reframed, color-graded video.
 It edits existing footage only (no generation). The R&D report is in [`docs/RESEARCH.md`](docs/RESEARCH.md).
 
@@ -36,6 +38,31 @@ Tick **Revise selected** to have the planner change the current version instead 
 
 Projects are stored in `~/.cutsmith/projects/` (change it with `CUTSMITH_HOME`). The server listens on
 localhost only by default; it has no login yet, so don't expose it to the internet as is.
+
+## Run it online
+
+### GitHub Codespaces (easiest: private, in your browser)
+1. Click **Open in GitHub Codespaces** above, or on GitHub: **Code → Codespaces → Create codespace on main**.
+2. Wait about 2 minutes while ffmpeg and the Python packages install.
+3. The web app starts automatically and opens in a new tab. If it doesn't, open the **Ports** tab and click port 8000.
+
+The forwarded link is private to your GitHub account unless you change the port's visibility. Stop the codespace
+when you're done, because idle codespaces still use your free hours.
+
+### Docker (any server or cloud host)
+```bash
+docker build -t cutsmith .
+```
+```bash
+docker run -p 8000:8000 -e CUTSMITH_PASSWORD=choose-a-strong-one -v cutsmith-data:/data cutsmith
+```
+Then open http://localhost:8000; any username works with the password. Projects, presets and logs are kept in the
+`cutsmith-data` volume. To use Claude, add `-e ANTHROPIC_API_KEY=...`. Hosts such as Render, Railway, Fly.io or a VPS
+can run this image; they set `PORT` automatically.
+
+**Before putting it on the internet:** always set `CUTSMITH_PASSWORD` and serve it over HTTPS (most hosts do this
+for you). The password is a stopgap for testing: real user accounts, usage limits and a job queue are still to do.
+`/healthz` stays open for the host's health checks.
 
 ## Use (command line)
 

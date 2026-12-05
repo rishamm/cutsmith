@@ -70,3 +70,13 @@ def test_rejects_bad_input(client):
     assert client.get("/api/projects/NOT_valid!").status_code == 400
     r = client.post("/api/projects", files={"file": ("notes.txt", b"hi", "text/plain")})
     assert r.status_code == 400
+
+
+def test_password_gate(client, monkeypatch):
+    monkeypatch.setenv("CUTSMITH_PASSWORD", "s3cret")
+    assert client.get("/healthz").status_code == 200            # health checks stay open
+    assert client.get("/api/planners").status_code == 401
+    assert client.get("/api/planners", auth=("any", "wrong")).status_code == 401
+    assert client.get("/api/planners", auth=("any", "s3cret")).status_code == 200
+    monkeypatch.delenv("CUTSMITH_PASSWORD")
+    assert client.get("/api/planners").status_code == 200       # off by default for local use
