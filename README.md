@@ -55,6 +55,8 @@ localhost only by default; it has no login yet, so don't expose it to the intern
 2. Wait about 2 minutes while ffmpeg and the Python packages install.
 3. The web app starts automatically and opens in a new tab. If it doesn't, open the **Ports** tab and click port 8000.
 
+If the codespace opens without the app (for example after a network timeout during setup), run `bash .devcontainer/setup.sh` in the terminal, then `python -m cutsmith.web`. If GitHub says it made a *recovery container*, use **Codespaces: Rebuild Container** from the command palette.
+
 The forwarded link is private to your GitHub account unless you change the port's visibility. Stop the codespace
 when you're done, because idle codespaces still use your free hours.
 
