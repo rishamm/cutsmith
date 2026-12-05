@@ -24,7 +24,20 @@ To use the Claude planner, authenticate. Without credentials it falls back to th
 ant auth login   # or set ANTHROPIC_API_KEY
 ```
 
-## Use
+## Web app
+```bash
+python -m cutsmith.web
+```
+Then open http://localhost:8000. Upload a video, describe the edit, and pick a planner. Each result is a version
+with a rendered preview. Drag the grade sliders to see the grade live on your footage (WebGL, using the same LUT
+math as the render), then **Save as new version**. **Export full quality** renders the final video, and you can
+download the video, the `.cube` LUT and the plan. Use 👍/👎 and manual adjustments to feed the training-data logs.
+Tick **Revise selected** to have the planner change the current version instead of starting over.
+
+Projects are stored in `~/.cutsmith/projects/` (change it with `CUTSMITH_HOME`). The server listens on
+localhost only by default; it has no login yet, so don't expose it to the internet as is.
+
+## Use (command line)
 
 ```bash
 python -m cutsmith edit input.mp4 "Turn this into a TikTok, cut the pauses, moody look with grain, title 'Day 1', fade in and out" -o out.mp4
@@ -127,7 +140,8 @@ the set as they come in; that's what makes the numbers trustworthy.
 | `cutsmith/evals.py`, `evals/cases.json` | Eval harness and cases |
 | `examples/` | Planner examples in Python, JavaScript and as a web service |
 | `cutsmith/cli.py` | CLI and preset store (`~/.cutsmith/presets`, override with `CUTSMITH_HOME`) |
+| `cutsmith/web/` | Web app: FastAPI backend (`app.py`) and a no-build HTML/JS frontend with the live WebGL grade (`static/`) |
 | `tests/` | Unit tests (`python -m pytest tests`) |
 
 ## Known limits (next steps in the report)
-Color script blending is CPU-heavy (about 2× real time at 720p); production should blend on the GPU. No transcript yet, so no filler-word cuts or captions; Whisper is next. Reframing uses a fixed focus point rather than face tracking. SDR Rec.709 footage only (no log/HDR handling). The Claude and Ollama planners have not been run against the real services here (no API key, no Ollama); Ollama was tested against a stand-in server. The eval set is small and written by the developer; grow it with real user briefs.
+The web app has no accounts or authentication yet and runs jobs in-process (no queue or GPU workers). Color script blending is CPU-heavy (about 2× real time at 720p); production should blend on the GPU. No transcript yet, so no filler-word cuts or captions; Whisper is next. Reframing uses a fixed focus point rather than face tracking. SDR Rec.709 footage only (no log/HDR handling). The Claude and Ollama planners have not been run against the real services here (no API key, no Ollama); Ollama was tested against a stand-in server. The eval set is small and written by the developer; grow it with real user briefs.
