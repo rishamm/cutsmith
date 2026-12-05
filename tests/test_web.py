@@ -1,0 +1,72 @@
+import subprocess
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("CUTSMITH_HOME", str(tmp_path))
+    from cutsmith.web.app import app
+    return TestClient(app)
+
+
+@pytest.fixture(scope="module")
+def clip(tmp_path_factory):
+    path = tmp_path_factory.mktemp("media") / "clip.mp4"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=15:duration=3",
+                    "-f", "lavfi", "-i", "sine=frequency=300:duration=3", "-shortest",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(path)], check=True)
+    return path
+
+
+def wait(client, jid, timeout=90):
+    end = time.time() + timeout
+    while time.time() < end:
+        j = client.get(f"/api/jobs/{jid}").json()
+        if j["status"] in ("done", "error"):
+            assert j["status"] == "done", j["error"]
+            return j["result"]
+        time.sleep(0.3)
+    raise TimeoutError(jid)
+
+
+def test_full_flow(client, clip):
+    with open(clip, "rb") as f:
+        r = client.post("/api/projects", files={"file": ("clip.mp4", f, "video/mp4")}).json()
+    pid = r["id"]
+    assert wait(client, r["job"])["analysis"]["duration"] == pytest.approx(3, abs=0.2)
+
+    res = wait(client, client.post(f"/api/projects/{pid}/edit",
+                                   json={"prompt": "black and white, square", "planner": "rules"}).json()["job"])
+    n = res["versions"][0]
+    v = client.get(f"/api/projects/{pid}").json()["versions"][0]
+    assert v["planner"] == "rules" and v["files"]["preview.mp4"] and v["preview"]["size"] == "180x180"
+    assert client.get(f"/api/projects/{pid}/versions/{n}/preview.mp4").status_code == 200
+    assert client.get(f"/api/projects/{pid}/source", headers={"Range": "bytes=0-99"}).status_code == 206
+
+    plan = client.get(f"/api/projects/{pid}/versions/{n}/plan.json").json()
+    plan["look"]["saturation"] = 9           # out of range: the checker should clamp it
+    res2 = wait(client, client.post(f"/api/projects/{pid}/versions", json={"plan": plan, "parent": n}).json()["job"])
+    v2 = client.get(f"/api/projects/{pid}").json()["versions"][-1]
+    assert v2["n"] == res2["versions"][0] and v2["planner"] == "manual" and v2["warnings"]
+
+    wait(client, client.post(f"/api/projects/{pid}/versions/{n}/export").json()["job"])
+    r = client.get(f"/api/projects/{pid}/versions/{n}/export.mp4")
+    assert r.status_code == 200 and "attachment" in r.headers["content-disposition"]
+    assert client.post(f"/api/projects/{pid}/versions/{n}/feedback", json={"verdict": "accepted"}).json()["ok"]
+
+
+def test_lut_endpoint_matches_render_math(client):
+    r = client.post("/api/lut", json={"look": {"base_look": "noir", "auto_balance": False}, "size": 17})
+    data = r.content
+    assert r.headers["X-Lut-Size"] == "17" and len(data) == 17 ** 3 * 3
+    assert all(data[i] == data[i + 1] == data[i + 2] for i in range(0, len(data), 3 * 97))  # monochrome
+
+
+def test_rejects_bad_input(client):
+    assert client.get("/api/projects/nope-123456").status_code == 404
+    assert client.get("/api/projects/NOT_valid!").status_code == 400
+    r = client.post("/api/projects", files={"file": ("notes.txt", b"hi", "text/plain")})
+    assert r.status_code == 400

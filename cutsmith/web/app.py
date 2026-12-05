@@ -1,0 +1,387 @@
+"""Cutsmith web app: upload, prompt, preview, tweak, export.
+
+    python -m cutsmith.web            # then open http://localhost:8000
+
+Projects live in CUTSMITH_HOME/projects/<id>/:
+    source.<ext>, analysis.json, project.json,
+    versions/<n>/plan.json, preview.mp4, export.mp4, grade.cube, version.json
+Long work (analysis, planning, rendering) runs as background jobs the page polls.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import threading
+import time
+import traceback
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from .. import datalog
+from ..analyze import analyze
+from ..cli import load_presets, save_preset
+from ..looks import apply_look, auto_exposure, balance_gains, resolve_look
+from ..plan import EditPlan, Look
+from ..plugins import load_planner, planner_name
+from ..render import render
+from ..validate import PlanRejected, validate_plan
+
+STATIC = Path(__file__).parent / "static"
+VIDEO_EXT = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}
+
+app = FastAPI(title="Cutsmith")
+_pool = ThreadPoolExecutor(max_workers=2)
+_jobs: dict[str, dict] = {}
+_lock = threading.Lock()
+
+
+# ------------------------------------------------------------------ storage
+
+def projects_dir() -> Path:
+    d = datalog.home() / "projects"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def project_dir(pid: str) -> Path:
+    if not re.fullmatch(r"[a-z0-9-]{6,40}", pid):
+        raise HTTPException(400, "bad project id")
+    d = projects_dir() / pid
+    if not d.exists():
+        raise HTTPException(404, "project not found")
+    return d
+
+
+def _read(path: Path, default=None):
+    return json.loads(path.read_text()) if path.exists() else default
+
+
+def _write(path: Path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=1, default=str))
+    tmp.replace(path)
+
+
+def source_path(d: Path) -> Path:
+    meta = _read(d / "project.json", {})
+    return d / meta.get("source", "source.mp4")
+
+
+def version_dirs(d: Path) -> list[Path]:
+    vd = d / "versions"
+    return sorted((p for p in vd.iterdir() if p.is_dir()), key=lambda p: int(p.name)) if vd.exists() else []
+
+
+def next_version(d: Path) -> Path:
+    existing = [int(p.name) for p in version_dirs(d)]
+    v = d / "versions" / str(max(existing, default=0) + 1)
+    v.mkdir(parents=True)
+    return v
+
+
+def version_info(vdir: Path) -> dict:
+    info = _read(vdir / "version.json", {})
+    info["n"] = int(vdir.name)
+    info["files"] = {f: (vdir / f).exists() for f in ("preview.mp4", "export.mp4", "grade.cube", "plan.json")}
+    return info
+
+
+# ------------------------------------------------------------------ jobs
+
+def submit(kind: str, fn, *args) -> str:
+    jid = uuid.uuid4().hex[:10]
+    with _lock:
+        _jobs[jid] = {"id": jid, "kind": kind, "status": "queued", "message": "", "result": None,
+                      "error": None, "started": time.time()}
+
+    def runner():
+        _set(jid, status="running")
+        try:
+            _set(jid, status="done", result=fn(jid, *args))
+        except Exception as exc:  # surfaced to the page
+            traceback.print_exc()
+            _set(jid, status="error", error=f"{type(exc).__name__}: {exc}")
+
+    _pool.submit(runner)
+    return jid
+
+
+def _set(jid: str, **kw):
+    with _lock:
+        _jobs[jid].update(kw)
+
+
+def _analyze_job(jid: str, pid: str):
+    d = project_dir(pid)
+    _set(jid, message="Analyzing footage")
+    report = analyze(source_path(d))
+    _write(d / "analysis.json", report)
+    return {"analysis": report}
+
+
+def _render_version(jid: str, d: Path, vdir: Path, plan: EditPlan, analysis: dict, label: str):
+    _set(jid, message=f"Rendering preview: {label}")
+    summary = render(plan, source_path(d), vdir / "preview.mp4", analysis, preview=True,
+                     keep_lut=vdir / "grade.cube")
+    info = _read(vdir / "version.json", {})
+    info["preview"] = summary
+    _write(vdir / "version.json", info)
+    return summary
+
+
+def _edit_job(jid: str, pid: str, prompt: str, planner_spec: str | None, variants: int, parent: int | None):
+    d = project_dir(pid)
+    analysis = _read(d / "analysis.json")
+    if not analysis:
+        raise RuntimeError("Footage is still being analyzed")
+    planner = load_planner(planner_spec or None)
+    name = planner_name(planner)
+
+    brief = prompt
+    if parent:  # follow-up instruction: give the planner the current plan to revise
+        prev = _read(d / "versions" / str(parent) / "plan.json")
+        if prev:
+            brief = (f"{prompt}\n\nThis is a revision. Start from the current plan below, change only what "
+                     f"the instruction asks, and keep everything else.\nCURRENT PLAN:\n{json.dumps(prev)}")
+
+    _set(jid, message=f"Planning with {name}")
+    t0 = time.time()
+    raw = planner.plan(brief, analysis, variants, load_presets())
+    t_plan = time.time() - t0
+    usage = getattr(planner, "last_usage", {}) or {}
+
+    made, all_warns, renders = [], [], []
+    for p in raw:
+        try:
+            plan, warns = validate_plan(p, analysis)
+        except PlanRejected as exc:
+            all_warns.append([f"rejected: {exc}"])
+            continue
+        vdir = next_version(d)
+        _write(vdir / "plan.json", plan.model_dump())
+        _write(vdir / "version.json", {"title": plan.title, "rationale": plan.rationale, "prompt": prompt,
+                                       "planner": name, "warnings": warns, "parent": parent,
+                                       "usage": usage, "created": time.time()})
+        renders.append({"version": int(vdir.name), **_render_version(jid, d, vdir, plan, analysis, plan.title)})
+        made.append(plan)
+        all_warns.append(warns)
+    if not made:
+        raise RuntimeError("The planner returned no usable plan")
+    datalog.log_edit(f"{pid}-{renders[0]['version']}", prompt=prompt, analysis=analysis, planner=name,
+                     plans=made, warnings=all_warns, renders=renders, usage=usage,
+                     seconds={"plan": round(t_plan, 2)})
+    return {"versions": [r["version"] for r in renders]}
+
+
+def _manual_job(jid: str, pid: str, plan_data: dict, parent: int | None, note: str):
+    d = project_dir(pid)
+    analysis = _read(d / "analysis.json")
+    plan, warns = validate_plan(EditPlan.model_validate(plan_data), analysis)
+    vdir = next_version(d)
+    _write(vdir / "plan.json", plan.model_dump())
+    _write(vdir / "version.json", {"title": plan.title, "rationale": plan.rationale, "prompt": note,
+                                   "planner": "manual", "warnings": warns, "parent": parent,
+                                   "created": time.time()})
+    _render_version(jid, d, vdir, plan, analysis, plan.title)
+    if parent:  # a manual change to an AI plan is the most valuable training signal
+        datalog.log_feedback(f"{pid}-{parent}", "edited", final_plan=plan, note=note)
+    return {"versions": [int(vdir.name)]}
+
+
+def _export_job(jid: str, pid: str, n: int):
+    d = project_dir(pid)
+    vdir = d / "versions" / str(n)
+    plan = EditPlan.model_validate(_read(vdir / "plan.json"))
+    _set(jid, message="Exporting full quality")
+    summary = render(plan, source_path(d), vdir / "export.mp4", _read(d / "analysis.json"),
+                     keep_lut=vdir / "grade.cube")
+    info = _read(vdir / "version.json", {})
+    info["export"] = summary
+    _write(vdir / "version.json", info)
+    return summary
+
+
+# ------------------------------------------------------------------ API
+
+@app.get("/api/projects")
+def list_projects():
+    out = []
+    for d in sorted(projects_dir().iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        meta = _read(d / "project.json")
+        if meta:
+            out.append({**meta, "versions": len(version_dirs(d)), "analyzed": (d / "analysis.json").exists()})
+    return out
+
+
+@app.post("/api/projects")
+async def create_project(file: UploadFile = File(...)):
+    ext = Path(file.filename or "video.mp4").suffix.lower()
+    if ext not in VIDEO_EXT:
+        raise HTTPException(400, f"Unsupported file type {ext}")
+    pid = time.strftime("%y%m%d") + "-" + uuid.uuid4().hex[:8]
+    d = projects_dir() / pid
+    d.mkdir()
+    with open(d / f"source{ext}", "wb") as out:
+        shutil.copyfileobj(file.file, out, length=4 * 1024 * 1024)
+    _write(d / "project.json", {"id": pid, "name": Path(file.filename or "video").stem[:80],
+                                "source": f"source{ext}", "created": time.time()})
+    return {"id": pid, "job": submit("analyze", _analyze_job, pid)}
+
+
+@app.get("/api/projects/{pid}")
+def get_project(pid: str):
+    d = project_dir(pid)
+    return {**_read(d / "project.json"), "analysis": _read(d / "analysis.json"),
+            "versions": [version_info(v) for v in version_dirs(d)]}
+
+
+@app.delete("/api/projects/{pid}")
+def delete_project(pid: str):
+    shutil.rmtree(project_dir(pid))
+    return {"ok": True}
+
+
+@app.get("/api/projects/{pid}/source")
+def get_source(pid: str):
+    return FileResponse(source_path(project_dir(pid)))
+
+
+class EditRequest(BaseModel):
+    prompt: str
+    planner: str | None = None
+    variants: int = 1
+    parent: int | None = None
+
+
+@app.post("/api/projects/{pid}/edit")
+def edit(pid: str, req: EditRequest):
+    project_dir(pid)
+    if not req.prompt.strip():
+        raise HTTPException(400, "Describe the edit you want")
+    return {"job": submit("edit", _edit_job, pid, req.prompt, req.planner, max(1, min(req.variants, 4)), req.parent)}
+
+
+class PlanRequest(BaseModel):
+    plan: dict
+    parent: int | None = None
+    note: str = "manual adjustment"
+
+
+@app.post("/api/projects/{pid}/versions")
+def save_version(pid: str, req: PlanRequest):
+    project_dir(pid)
+    try:
+        EditPlan.model_validate(req.plan)
+    except Exception as exc:
+        raise HTTPException(400, f"Invalid plan: {exc}")
+    return {"job": submit("manual", _manual_job, pid, req.plan, req.parent, req.note)}
+
+
+@app.get("/api/projects/{pid}/versions/{n}/{name}")
+def version_file(pid: str, n: int, name: str):
+    if name not in ("preview.mp4", "export.mp4", "grade.cube", "plan.json"):
+        raise HTTPException(404)
+    path = project_dir(pid) / "versions" / str(n) / name
+    if not path.exists():
+        raise HTTPException(404, "not rendered yet")
+    project = _read(project_dir(pid) / "project.json")
+    download = f"{project['name']}-v{n}{Path(name).suffix}" if name != "preview.mp4" else None
+    return FileResponse(path, filename=download)
+
+
+@app.post("/api/projects/{pid}/versions/{n}/export")
+def export(pid: str, n: int):
+    if not (project_dir(pid) / "versions" / str(n) / "plan.json").exists():
+        raise HTTPException(404)
+    return {"job": submit("export", _export_job, pid, n)}
+
+
+class FeedbackRequest(BaseModel):
+    verdict: str  # accepted | rejected
+    note: str = ""
+
+
+@app.post("/api/projects/{pid}/versions/{n}/feedback")
+def feedback(pid: str, n: int, req: FeedbackRequest):
+    if req.verdict not in ("accepted", "rejected"):
+        raise HTTPException(400, "verdict must be accepted or rejected")
+    vdir = project_dir(pid) / "versions" / str(n)
+    info = _read(vdir / "version.json", {})
+    root = info.get("parent") if info.get("planner") == "manual" else None
+    datalog.log_feedback(f"{pid}-{root or n}", req.verdict, note=req.note)
+    info["feedback"] = req.verdict
+    _write(vdir / "version.json", info)
+    return {"ok": True}
+
+
+class PresetRequest(BaseModel):
+    name: str
+
+
+@app.post("/api/projects/{pid}/versions/{n}/preset")
+def make_preset(pid: str, n: int, req: PresetRequest):
+    plan = EditPlan.model_validate(_read(project_dir(pid) / "versions" / str(n) / "plan.json"))
+    return {"path": str(save_preset(req.name, plan))}
+
+
+@app.get("/api/presets")
+def presets():
+    return load_presets()
+
+
+@app.get("/api/jobs/{jid}")
+def job(jid: str):
+    with _lock:
+        if jid not in _jobs:
+            raise HTTPException(404)
+        return dict(_jobs[jid])
+
+
+@app.get("/api/planners")
+def planners():
+    return [
+        {"spec": "", "label": "Auto (Claude if signed in, else rules)"},
+        {"spec": "rules", "label": "Rules: free, keywords only"},
+        {"spec": "claude", "label": "Claude Opus 5.5: best, paid"},
+        {"spec": "claude:claude-sonnet-5-5", "label": "Claude Sonnet 5.5: cheaper"},
+        {"spec": "route:rules|claude", "label": "Router: rules for simple, Claude for creative"},
+        {"spec": "ollama:qwen3:14b", "label": "Ollama local model: free"},
+    ]
+
+
+class LutRequest(BaseModel):
+    look: dict
+    project: str | None = None
+    size: int = 33
+
+
+@app.post("/api/lut")
+def lut(req: LutRequest):
+    """The grade as raw RGB bytes (size^3 x 3, red fastest) for the live WebGL preview.
+    Same math as the render, so what you see while dragging sliders is what you export."""
+    look = resolve_look(Look.model_validate(req.look))
+    gains = (1.0, 1.0, 1.0)
+    if req.project and look.auto_balance:
+        stats = (_read(project_dir(req.project) / "analysis.json") or {}).get("color", {})
+        if stats:
+            gains = balance_gains(stats)
+            look = look.model_copy(update={"exposure": look.exposure + auto_exposure(stats)})
+    n = max(9, min(req.size, 65))
+    grid = np.linspace(0, 1, n)
+    b, g, r = np.meshgrid(grid, grid, grid, indexing="ij")
+    out = apply_look(np.stack([r, g, b], axis=-1).reshape(-1, 3), look, gains)
+    data = (np.clip(out, 0, 1) * 255 + 0.5).astype(np.uint8).tobytes()
+    return Response(data, media_type="application/octet-stream",
+                    headers={"X-Lut-Size": str(n), "X-Vignette": f"{look.vignette:.3f}"})
+
+
+app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")

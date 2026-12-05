@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cutsmith</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo">✂</span> Cutsmith</div>
+  <div id="projectTitle" class="project-title"></div>
+  <div id="status" class="status" hidden><span class="spinner"></span><span id="statusText"></span></div>
+</header>
+
+<main class="layout">
+  <!-- Projects -->
+  <aside class="sidebar">
+    <label id="drop" class="drop">
+      <input id="fileInput" type="file" accept="video/*" hidden>
+      <strong>Upload a video</strong>
+      <span>Drop a file here or click</span>
+    </label>
+    <h3>Projects</h3>
+    <ul id="projects" class="projects"></ul>
+  </aside>
+
+  <!-- Player -->
+  <section class="stage">
+    <div id="empty" class="empty">
+      <h2>Edit video by describing it</h2>
+      <p>Upload footage, then tell Cutsmith what you want:<br>
+        <em>“Turn this into a TikTok, cut the pauses, go from cold to warm.”</em></p>
+    </div>
+    <div id="playerWrap" class="player-wrap" hidden>
+      <div class="player-head">
+        <div class="seg" role="tablist">
+          <button id="modeVersion" class="on" disabled>Version preview</button>
+          <button id="modeLive">Live grade · original</button>
+        </div>
+        <span id="playerLabel" class="muted"></span>
+      </div>
+      <div class="player">
+        <video id="video" playsinline controls crossorigin="anonymous"></video>
+        <canvas id="canvas" hidden></canvas>
+      </div>
+      <div class="live-controls" id="liveControls" hidden>
+        <button id="playLive">▶ Play</button>
+        <input id="seekLive" type="range" min="0" max="1000" value="0">
+        <label class="check"><input id="compare" type="checkbox"> Compare (hold original)</label>
+      </div>
+      <div id="chips" class="chips"></div>
+    </div>
+  </section>
+
+  <!-- Prompt + versions -->
+  <aside class="panel" id="panel" hidden>
+    <div class="composer">
+      <textarea id="prompt" rows="3" placeholder="Describe the edit… e.g. Make a 30s vertical reel, cut the pauses, moody teal look, title 'Day 1'"></textarea>
+      <div class="suggest" id="suggest"></div>
+      <div class="composer-row">
+        <select id="planner" title="Planner"></select>
+        <select id="variants" title="Versions">
+          <option value="1">1 version</option><option value="2">2 versions</option><option value="3">3 versions</option>
+        </select>
+        <label class="check" title="Revise the selected version instead of starting fresh">
+          <input id="revise" type="checkbox"> Revise selected</label>
+        <button id="send" class="primary">Edit ✦</button>
+      </div>
+    </div>
+
+    <h3>Versions</h3>
+    <div id="versions" class="versions"><p class="muted">No versions yet.</p></div>
+
+    <div id="detail" class="detail" hidden>
+      <div class="tabs">
+        <button data-tab="grade" class="on">Grade</button>
+        <button data-tab="plan">Plan JSON</button>
+      </div>
+      <div class="tab" id="tab-grade">
+        <div class="row"><label>Base look</label><select id="g_base_look"></select></div>
+        <div id="sliders"></div>
+        <p class="hint">Sliders preview live on the original footage. Save to render a new version.</p>
+      </div>
+      <div class="tab" id="tab-plan" hidden>
+        <textarea id="planJson" spellcheck="false"></textarea>
+      </div>
+      <div class="actions">
+        <button id="saveVersion" class="primary">Save as new version</button>
+        <button id="export">Export full quality</button>
+      </div>
+      <div class="actions small">
+        <a id="dlVideo" class="btn" download>⬇ Video</a>
+        <a id="dlCube" class="btn" download>⬇ LUT (.cube)</a>
+        <a id="dlPlan" class="btn" download>⬇ Plan</a>
+        <button id="preset">★ Save preset</button>
+        <span class="spacer"></span>
+        <button id="up" title="Good edit">👍</button>
+        <button id="down" title="Bad edit">👎</button>
+      </div>
+    </div>
+  </aside>
+</main>
+<div id="toast" class="toast" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>
