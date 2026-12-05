@@ -30,12 +30,21 @@ ant auth login   # or set ANTHROPIC_API_KEY
 ```bash
 python -m cutsmith.web
 ```
-Then open http://localhost:8000. Upload a video, describe the edit, and pick a planner. Each result is a version
-with a rendered preview. Drag the grade sliders to see the grade live on your footage (WebGL, using the same LUT
-math as the render), then **Save as new version**. **Export full quality** renders the final video, and you can
-download the video, the `.cube` LUT and the plan. Use 👍/👎 and manual adjustments to feed the training-data logs.
-Tick **Revise selected** to have the planner change the current version instead of starting over.
+Then open http://localhost:8000. It's laid out like a standard video editor: tools on the left, the preview in
+the middle, a multi-track timeline at the bottom (video with thumbnails, text, color, audio waveform) and
+**Export** at the top right.
 
+- **AI edit**: describe the edit and pick a planner; each result becomes a version. "Change the current version"
+  has the planner revise it instead of starting over.
+- **By hand**: split (`S`), delete (`Del`), trim clip edges, add and drag text (`T`), pick looks and grade sliders,
+  crop to 9:16 / 1:1 / 4:5, change speed, fades, mute, loudness and pause removal. Changes play back instantly
+  (live WebGL grade with the same LUT math as the render, and the cuts are skipped during playback); undo and redo
+  with `Ctrl+Z` / `Ctrl+Shift+Z`. **Render changes** saves them as a new version.
+- **Rendered** view plays the final preview; **Export** renders full quality and offers the video, the `.cube` LUT
+  and the plan. 👍/👎 and your manual changes feed the training-data logs.
+
+Uploads are sent in 8 MB pieces with automatic retries, so large files work through Codespaces and other
+proxies with request-size limits (the default cap is 8 GB; change it with `CUTSMITH_MAX_UPLOAD_MB`).
 Projects are stored in `~/.cutsmith/projects/` (change it with `CUTSMITH_HOME`). The server listens on
 localhost only by default; it has no login yet, so don't expose it to the internet as is.
 

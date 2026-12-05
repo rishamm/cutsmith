@@ -1,16 +1,33 @@
 {
   "name": "Cutsmith",
   "image": "mcr.microsoft.com/devcontainers/python:3.12",
-  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core && pip install -r requirements.txt pytest httpx",
-  "postAttachCommand": {
-    "web": "python -m cutsmith.web"
+  "postCreateCommand": {
+    "python": "pip install -r requirements.txt pytest httpx",
+    "ffmpeg": "sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core"
   },
-  "forwardPorts": [8000],
+  "postAttachCommand": {
+    "web": "python -m cutsmith.web || echo 'Setup may still be running: try again in a minute, or run: pip install -r requirements.txt'"
+  },
+  "forwardPorts": [
+    8000
+  ],
   "portsAttributes": {
-    "8000": { "label": "Cutsmith web app", "onAutoForward": "openBrowser" }
+    "8000": {
+      "label": "Cutsmith web app",
+      "onAutoForward": "openBrowser"
+    }
   },
   "customizations": {
-    "vscode": { "extensions": ["ms-python.python"] },
-    "codespaces": { "openFiles": ["README.md"] }
-  }
+    "vscode": {
+      "extensions": [
+        "ms-python.python"
+      ]
+    },
+    "codespaces": {
+      "openFiles": [
+        "README.md"
+      ]
+    }
+  },
+  "waitFor": "postCreateCommand"
 }

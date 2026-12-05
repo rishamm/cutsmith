@@ -9,98 +9,220 @@
 <body>
 <header class="top">
   <div class="brand"><span class="logo">✂</span> Cutsmith</div>
-  <div id="projectTitle" class="project-title"></div>
+  <div class="proj">
+    <button id="projBtn" class="ghost" title="Projects"><span id="projName">No project</span> ▾</button>
+    <div id="projMenu" class="menu" hidden>
+      <label class="menu-item upload-item"><input id="fileInput2" type="file" accept="video/*" hidden>＋ New project (upload video)</label>
+      <div class="menu-sep"></div>
+      <ul id="projList"></ul>
+    </div>
+  </div>
+  <div class="spacer"></div>
   <div id="status" class="status" hidden><span class="spinner"></span><span id="statusText"></span></div>
+  <button id="undo" class="icon" title="Undo (Ctrl+Z)" disabled>↶</button>
+  <button id="redo" class="icon" title="Redo (Ctrl+Shift+Z)" disabled>↷</button>
+  <select id="verSel" title="Version" disabled><option>No versions</option></select>
+  <button id="exportBtn" class="primary" disabled>Export</button>
 </header>
 
-<main class="layout">
-  <!-- Projects -->
-  <aside class="sidebar">
-    <label id="drop" class="drop">
-      <input id="fileInput" type="file" accept="video/*" hidden>
-      <strong>Upload a video</strong>
-      <span>Drop a file here or click</span>
-    </label>
-    <h3>Projects</h3>
-    <ul id="projects" class="projects"></ul>
+<div class="app">
+  <nav class="rail" id="rail">
+    <button data-tool="ai" class="on"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/></svg></i><span>AI edit</span></button>
+    <button data-tool="media"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5v5l4-2.5z"/></svg></i><span>Media</span></button>
+    <button data-tool="color"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg></i><span>Color</span></button>
+    <button data-tool="text"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6h14M12 6v13"/></svg></i><span>Text</span></button>
+    <button data-tool="format"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="16" height="10" rx="1.5"/><path d="M8 3v4M16 17v4"/></svg></i><span>Format</span></button>
+    <button data-tool="speed"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="7.5"/><path d="M12 13l3.5-3M10 3h4"/></svg></i><span>Speed</span></button>
+    <button data-tool="audio"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></i><span>Audio</span></button>
+    <button data-tool="versions"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg></i><span>Versions</span></button>
+  </nav>
+
+  <aside class="panel" id="panel">
+    <!-- AI -->
+    <section class="tool" data-tool="ai">
+      <h2>AI edit</h2>
+      <p class="hint">Describe the edit. The AI plans cuts, grade, text and format; you can fine-tune everything after.</p>
+      <textarea id="prompt" rows="4" placeholder="e.g. Make a 30s vertical reel, cut the pauses, moody teal look, title 'Day 1'"></textarea>
+      <div class="suggest" id="suggest"></div>
+      <div class="field"><label>Planner</label><select id="planner"></select></div>
+      <div class="field"><label>Variations</label>
+        <select id="variants"><option value="1">1 version</option><option value="2">2 versions</option><option value="3">3 versions</option></select></div>
+      <label class="check"><input id="revise" type="checkbox" checked> Change the current version (untick to start fresh)</label>
+      <button id="send" class="primary wide">Generate ✦</button>
+    </section>
+
+    <!-- Media -->
+    <section class="tool" data-tool="media" hidden>
+      <h2>Media</h2>
+      <label id="drop" class="drop">
+        <input id="fileInput" type="file" accept="video/*" hidden>
+        <strong>Upload a video</strong><span>Drop a file here or click</span>
+      </label>
+      <h3>Footage</h3>
+      <div id="chips" class="chips"><span class="muted">No video yet</span></div>
+      <h3>Projects</h3>
+      <ul id="projects" class="projects"></ul>
+    </section>
+
+    <!-- Color -->
+    <section class="tool" data-tool="color" hidden>
+      <h2>Color</h2>
+      <div class="looks" id="looks"></div>
+      <div id="sliders"></div>
+      <button id="resetGrade" class="ghost small">Reset adjustments</button>
+      <h3>Color script <span class="muted">grade changes along the story</span></h3>
+      <div id="beats"></div>
+      <button id="addBeat" class="small">＋ New mood at playhead</button>
+    </section>
+
+    <!-- Text -->
+    <section class="tool" data-tool="text" hidden>
+      <h2>Text</h2>
+      <button id="addText" class="primary wide">＋ Add text at playhead</button>
+      <div id="textList" class="list"></div>
+      <div id="textEdit" class="sub" hidden>
+        <textarea id="tx_text" rows="2"></textarea>
+        <div class="field two"><label>Start <input id="tx_start" type="number" step="0.1" min="0"></label>
+          <label>End <input id="tx_end" type="number" step="0.1" min="0"></label></div>
+        <div class="field"><label>Position</label>
+          <div class="seg" id="tx_pos"><button data-v="top">Top</button><button data-v="center">Center</button><button data-v="lower_third">Lower ⅓</button><button data-v="bottom">Bottom</button></div></div>
+        <div class="row"><label>Size</label><input id="tx_size" type="range" min="0.03" max="0.15" step="0.005"><output id="tx_size_o"></output></div>
+        <label class="check"><input id="tx_box" type="checkbox"> Background box</label>
+        <button id="delText" class="danger small">Delete text</button>
+      </div>
+    </section>
+
+    <!-- Format -->
+    <section class="tool" data-tool="format" hidden>
+      <h2>Format</h2>
+      <div class="aspects" id="aspects"></div>
+      <div id="focus">
+        <div class="row"><label>Focus ↔</label><input id="focus_x" type="range" min="0" max="1" step="0.01"><output id="focus_x_o"></output></div>
+        <div class="row"><label>Focus ↕</label><input id="focus_y" type="range" min="0" max="1" step="0.01"><output id="focus_y_o"></output></div>
+      </div>
+      <h3>Fades</h3>
+      <div class="row"><label>Fade in</label><input id="fade_in" type="range" min="0" max="3" step="0.1"><output id="fade_in_o"></output></div>
+      <div class="row"><label>Fade out</label><input id="fade_out" type="range" min="0" max="3" step="0.1"><output id="fade_out_o"></output></div>
+      <p class="hint">Picture and sound fade together.</p>
+    </section>
+
+    <!-- Speed -->
+    <section class="tool" data-tool="speed" hidden>
+      <h2>Speed</h2>
+      <div class="presets" id="speedPresets"></div>
+      <div class="row"><label>Speed</label><input id="speed" type="range" min="0.5" max="2" step="0.05"><output id="speed_o"></output></div>
+      <p class="hint" id="speedInfo"></p>
+    </section>
+
+    <!-- Audio -->
+    <section class="tool" data-tool="audio" hidden>
+      <h2>Audio</h2>
+      <label class="switch"><input id="a_mute" type="checkbox"><span></span> Mute</label>
+      <label class="switch"><input id="a_norm" type="checkbox"><span></span> Even out loudness</label>
+      <div class="field"><label>Target</label>
+        <select id="a_lufs"><option value="-14">Social (−14 LUFS)</option><option value="-16">Podcast (−16 LUFS)</option><option value="-23">Broadcast (−23 LUFS)</option></select></div>
+      <h3>Pauses</h3>
+      <label class="switch"><input id="sr_on" type="checkbox"><span></span> Remove pauses</label>
+      <div class="row"><label>Longer than</label><input id="sr_min" type="range" min="0.3" max="2" step="0.05"><output id="sr_min_o"></output></div>
+      <p class="hint">Pauses are found and cut when you render. Turning this on or off resets manual cuts.</p>
+    </section>
+
+    <!-- Versions -->
+    <section class="tool" data-tool="versions" hidden>
+      <h2>Versions</h2>
+      <div id="versions" class="versions"></div>
+      <div id="verActions" hidden>
+        <div class="btnrow"><button id="up" title="Good edit">👍 Good</button><button id="down" title="Bad edit">👎 Bad</button>
+          <button id="preset" title="Save this style as a reusable preset">★ Preset</button></div>
+        <details><summary>Plan JSON (advanced)</summary>
+          <textarea id="planJson" spellcheck="false"></textarea>
+          <button id="applyJson" class="small">Apply to editor</button>
+        </details>
+      </div>
+    </section>
   </aside>
 
-  <!-- Player -->
   <section class="stage">
-    <div id="empty" class="empty">
-      <h2>Edit video by describing it</h2>
-      <p>Upload footage, then tell Cutsmith what you want:<br>
-        <em>“Turn this into a TikTok, cut the pauses, go from cold to warm.”</em></p>
+    <div class="viewbar">
+      <div class="seg" id="viewSeg">
+        <button data-mode="edit" class="on" title="Live editor view: your changes play instantly">Editor</button>
+        <button data-mode="final" title="The rendered preview of the selected version">Rendered</button>
+      </div>
+      <span id="viewLabel" class="muted"></span>
+      <div class="spacer"></div>
+      <div id="draftBar" class="draftbar" hidden>
+        <span>Unsaved changes</span>
+        <button id="discard" class="ghost small">Discard</button>
+        <button id="renderBtn" class="primary small">Render changes</button>
+      </div>
     </div>
-    <div id="playerWrap" class="player-wrap" hidden>
-      <div class="player-head">
-        <div class="seg" role="tablist">
-          <button id="modeVersion" class="on" disabled>Version preview</button>
-          <button id="modeLive">Live grade · original</button>
-        </div>
-        <span id="playerLabel" class="muted"></span>
+    <div class="screen" id="screen">
+      <div id="empty" class="empty">
+        <label class="drop big" id="drop2">
+          <input id="fileInput3" type="file" accept="video/*" hidden>
+          <strong>Drop a video to start</strong>
+          <span>or click to choose a file</span>
+        </label>
+        <p class="muted">Then describe your edit, or cut, grade and add text by hand.</p>
       </div>
-      <div class="player">
-        <video id="video" playsinline controls crossorigin="anonymous"></video>
-        <canvas id="canvas" hidden></canvas>
+      <div id="frame" class="frame" hidden>
+        <video id="video" playsinline crossorigin="anonymous"></video>
+        <canvas id="canvas"></canvas>
+        <div id="texts" class="texts"></div>
       </div>
-      <div class="live-controls" id="liveControls" hidden>
-        <button id="playLive">▶ Play</button>
-        <input id="seekLive" type="range" min="0" max="1000" value="0">
-        <label class="check"><input id="compare" type="checkbox"> Compare (hold original)</label>
-      </div>
-      <div id="chips" class="chips"></div>
+    </div>
+    <div class="transport">
+      <button id="toStart" class="icon" title="Go to start (Home)">⏮</button>
+      <button id="stepBack" class="icon" title="Back one frame (←)">◀︎</button>
+      <button id="play" class="icon play" title="Play / pause (Space)">▶</button>
+      <button id="stepFwd" class="icon" title="Forward one frame (→)">▶︎</button>
+      <span class="tc"><b id="tcNow">00:00.0</b> / <span id="tcTotal">00:00.0</span></span>
+      <div class="spacer"></div>
+      <button id="compare" class="ghost small" title="Hold to see the footage without the grade">Hold: before</button>
     </div>
   </section>
+</div>
 
-  <!-- Prompt + versions -->
-  <aside class="panel" id="panel" hidden>
-    <div class="composer">
-      <textarea id="prompt" rows="3" placeholder="Describe the edit… e.g. Make a 30s vertical reel, cut the pauses, moody teal look, title 'Day 1'"></textarea>
-      <div class="suggest" id="suggest"></div>
-      <div class="composer-row">
-        <select id="planner" title="Planner"></select>
-        <select id="variants" title="Versions">
-          <option value="1">1 version</option><option value="2">2 versions</option><option value="3">3 versions</option>
-        </select>
-        <label class="check" title="Revise the selected version instead of starting fresh">
-          <input id="revise" type="checkbox"> Revise selected</label>
-        <button id="send" class="primary">Edit ✦</button>
+<section class="timeline" id="timeline">
+  <div class="tl-tools">
+    <button id="splitBtn" title="Split at playhead (S)">✂ Split</button>
+    <button id="delBtn" title="Delete selected (Del)">🗑 Delete</button>
+    <button id="tlText" title="Add text at playhead">T Text</button>
+    <span class="tl-info muted" id="tlInfo"></span>
+    <div class="spacer"></div>
+    <button id="zoomOut" class="icon" title="Zoom out">−</button>
+    <input id="zoom" type="range" min="0" max="100" value="0" title="Zoom">
+    <button id="zoomIn" class="icon" title="Zoom in">＋</button>
+    <button id="zoomFit" class="small ghost">Fit</button>
+  </div>
+  <div class="tl-body">
+    <div class="tl-heads">
+      <div class="h-ruler"></div>
+      <div class="h-video">▶ Video</div>
+      <div class="h-text">T Text</div>
+      <div class="h-color">● Color</div>
+      <div class="h-audio">♪ Audio</div>
+    </div>
+    <div class="tl-scroll" id="tlScroll">
+      <div class="tl-inner" id="tlInner">
+        <div class="ruler" id="ruler"></div>
+        <div class="track t-video" id="trVideo"></div>
+        <div class="track t-text" id="trText"></div>
+        <div class="track t-color" id="trColor"></div>
+        <div class="track t-audio" id="trAudio"></div>
+        <div class="playhead" id="playhead"><span></span></div>
       </div>
     </div>
+  </div>
+</section>
 
-    <h3>Versions</h3>
-    <div id="versions" class="versions"><p class="muted">No versions yet.</p></div>
-
-    <div id="detail" class="detail" hidden>
-      <div class="tabs">
-        <button data-tab="grade" class="on">Grade</button>
-        <button data-tab="plan">Plan JSON</button>
-      </div>
-      <div class="tab" id="tab-grade">
-        <div class="row"><label>Base look</label><select id="g_base_look"></select></div>
-        <div id="sliders"></div>
-        <p class="hint">Sliders preview live on the original footage. Save to render a new version.</p>
-      </div>
-      <div class="tab" id="tab-plan" hidden>
-        <textarea id="planJson" spellcheck="false"></textarea>
-      </div>
-      <div class="actions">
-        <button id="saveVersion" class="primary">Save as new version</button>
-        <button id="export">Export full quality</button>
-      </div>
-      <div class="actions small">
-        <a id="dlVideo" class="btn" download>⬇ Video</a>
-        <a id="dlCube" class="btn" download>⬇ LUT (.cube)</a>
-        <a id="dlPlan" class="btn" download>⬇ Plan</a>
-        <button id="preset">★ Save preset</button>
-        <span class="spacer"></span>
-        <button id="up" title="Good edit">👍</button>
-        <button id="down" title="Bad edit">👎</button>
-      </div>
-    </div>
-  </aside>
-</main>
+<div id="exportModal" class="modal" hidden>
+  <div class="dialog">
+    <h2>Export</h2>
+    <div id="exportBody"></div>
+    <div class="btnrow end"><button id="exportClose" class="ghost">Close</button><button id="exportGo" class="primary">Export full quality</button></div>
+  </div>
+</div>
 <div id="toast" class="toast" hidden></div>
 <script src="/app.js"></script>
 </body>

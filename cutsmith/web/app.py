@@ -15,6 +15,7 @@ import os
 import re
 import secrets
 import shutil
+import subprocess
 import threading
 import time
 import traceback
@@ -32,7 +33,7 @@ from .. import datalog
 from ..analyze import analyze
 from ..cli import load_presets, save_preset
 from ..looks import apply_look, auto_exposure, balance_gains, resolve_look
-from ..plan import EditPlan, Look
+from ..plan import EditPlan, Look, Segment
 from ..plugins import load_planner, planner_name
 from ..render import render
 from ..validate import PlanRejected, validate_plan
@@ -120,7 +121,7 @@ def next_version(d: Path) -> Path:
 def version_info(vdir: Path) -> dict:
     info = _read(vdir / "version.json", {})
     info["n"] = int(vdir.name)
-    info["files"] = {f: (vdir / f).exists() for f in ("preview.mp4", "export.mp4", "grade.cube", "plan.json")}
+    info["files"] = {f: (vdir / f).exists() for f in ("preview.mp4", "proxy.mp4", "export.mp4", "grade.cube", "plan.json")}
     return info
 
 
@@ -149,11 +150,33 @@ def _set(jid: str, **kw):
         _jobs[jid].update(kw)
 
 
+def make_strips(d: Path, report: dict) -> dict:
+    """Timeline media: a filmstrip sprite (one row of thumbnails) and an audio waveform image."""
+    src, dur = source_path(d), max(report["duration"], 0.1)
+    frames = int(min(120, max(8, dur)))                 # ~1 thumbnail per second, capped
+    th = 72
+    tw = max(16, int(round(th * report["width"] / report["height"] / 2)) * 2)
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(src), "-vf",
+                    f"fps={frames / dur:.6f},scale={tw}:{th},tile={frames}x1", "-frames:v", "1",
+                    "-q:v", "5", str(d / "filmstrip.jpg")], check=False)
+    strips = {"frames": frames, "w": tw, "h": th, "filmstrip": (d / "filmstrip.jpg").exists(), "waveform": False}
+    if report.get("has_audio"):
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(src), "-filter_complex",
+                        "aformat=channel_layouts=mono,showwavespic=s=4000x96:colors=#7fd1ae",
+                        "-frames:v", "1", str(d / "waveform.png")], check=False)
+        strips["waveform"] = (d / "waveform.png").exists()
+    return strips
+
+
 def _analyze_job(jid: str, pid: str):
     d = project_dir(pid)
     _set(jid, message="Analyzing footage")
     report = analyze(source_path(d))
     _write(d / "analysis.json", report)
+    _set(jid, message="Building timeline thumbnails")
+    meta = _read(d / "project.json", {})
+    meta["strips"] = make_strips(d, report)
+    _write(d / "project.json", meta)
     return {"analysis": report}
 
 
@@ -161,6 +184,13 @@ def _render_version(jid: str, d: Path, vdir: Path, plan: EditPlan, analysis: dic
     _set(jid, message=f"Rendering preview: {label}")
     summary = render(plan, source_path(d), vdir / "preview.mp4", analysis, preview=True,
                      keep_lut=vdir / "grade.cube")
+    # The editor's live view: same cut, no grade and no text, so color and text can be
+    # previewed instantly in the browser (WebGL LUT + HTML text) on the edited timeline.
+    _set(jid, message=f"Preparing live edit view: {label}")
+    ranges = summary["timeline"]["ranges"]
+    proxy_plan = EditPlan(title="proxy", rationale="", keep_segments=[Segment(start=s, end=e) for s, e in ranges],
+                          look=Look(auto_balance=False))   # 1x, uncropped, ungraded, no text/fades
+    render(proxy_plan, source_path(d), vdir / "proxy.mp4", analysis, preview=True)
     info = _read(vdir / "version.json", {})
     info["preview"] = summary
     _write(vdir / "version.json", info)
@@ -251,19 +281,113 @@ def list_projects():
     return out
 
 
-@app.post("/api/projects")
-async def create_project(file: UploadFile = File(...)):
-    ext = Path(file.filename or "video.mp4").suffix.lower()
+def _new_project(filename: str) -> tuple[str, Path, str]:
+    ext = Path(filename or "video.mp4").suffix.lower()
     if ext not in VIDEO_EXT:
-        raise HTTPException(400, f"Unsupported file type {ext}")
+        raise HTTPException(400, f"Unsupported file type '{ext or 'none'}'. Use one of: {', '.join(sorted(VIDEO_EXT))}")
     pid = time.strftime("%y%m%d") + "-" + uuid.uuid4().hex[:8]
     d = projects_dir() / pid
     d.mkdir()
-    with open(d / f"source{ext}", "wb") as out:
-        shutil.copyfileobj(file.file, out, length=4 * 1024 * 1024)
-    _write(d / "project.json", {"id": pid, "name": Path(file.filename or "video").stem[:80],
+    return pid, d, ext
+
+
+def _finish_project(pid: str, d: Path, filename: str, ext: str) -> dict:
+    _write(d / "project.json", {"id": pid, "name": Path(filename or "video").stem[:80],
                                 "source": f"source{ext}", "created": time.time()})
     return {"id": pid, "job": submit("analyze", _analyze_job, pid)}
+
+
+@app.post("/api/projects")
+async def create_project(file: UploadFile = File(...)):
+    """Single-request upload (fine for small files and API clients)."""
+    pid, d, ext = _new_project(file.filename)
+    with open(d / f"source{ext}", "wb") as out:
+        shutil.copyfileobj(file.file, out, length=4 * 1024 * 1024)
+    return _finish_project(pid, d, file.filename, ext)
+
+
+# ---- chunked uploads: big files in small pieces, so proxies and tunnels with request-size
+# limits (GitHub Codespaces, Cloudflare, many hosts) don't reject them, and a failed piece is retried.
+CHUNK_SIZE = 8 * 1024 * 1024
+MAX_UPLOAD = int(os.environ.get("CUTSMITH_MAX_UPLOAD_MB", "8192")) * 1024 * 1024
+
+
+def uploads_dir() -> Path:
+    d = datalog.home() / "uploads"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _upload(uid: str) -> tuple[Path, dict]:
+    if not re.fullmatch(r"[a-f0-9]{16}", uid):
+        raise HTTPException(400, "bad upload id")
+    d = uploads_dir() / uid
+    meta = _read(d / "meta.json")
+    if not meta:
+        raise HTTPException(404, "upload not found or already finished")
+    return d, meta
+
+
+class UploadStart(BaseModel):
+    filename: str
+    size: int
+
+
+@app.post("/api/uploads")
+def start_upload(req: UploadStart):
+    ext = Path(req.filename).suffix.lower()
+    if ext not in VIDEO_EXT:
+        raise HTTPException(400, f"Unsupported file type '{ext or 'none'}'. Use one of: {', '.join(sorted(VIDEO_EXT))}")
+    if req.size <= 0:
+        raise HTTPException(400, "The file is empty")
+    if req.size > MAX_UPLOAD:
+        raise HTTPException(413, f"File is {req.size / 1e9:.1f} GB; the limit is {MAX_UPLOAD / 1e9:.1f} GB "
+                                 f"(set CUTSMITH_MAX_UPLOAD_MB to change it)")
+    uid = uuid.uuid4().hex[:16]
+    d = uploads_dir() / uid
+    d.mkdir()
+    chunks = -(-req.size // CHUNK_SIZE)
+    _write(d / "meta.json", {"filename": req.filename, "size": req.size, "chunks": chunks, "started": time.time()})
+    return {"upload_id": uid, "chunk_size": CHUNK_SIZE, "chunks": chunks}
+
+
+@app.put("/api/uploads/{uid}/{index}")
+async def upload_chunk(uid: str, index: int, request: Request):
+    d, meta = _upload(uid)
+    if not 0 <= index < meta["chunks"]:
+        raise HTTPException(400, "chunk index out of range")
+    expected = min(CHUNK_SIZE, meta["size"] - index * CHUNK_SIZE)
+    tmp = d / f"{index}.part.tmp"
+    written = 0
+    with open(tmp, "wb") as out:
+        async for piece in request.stream():
+            written += len(piece)
+            if written > expected:
+                raise HTTPException(400, "chunk larger than expected")
+            out.write(piece)
+    if written != expected:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(400, f"chunk {index} incomplete ({written} of {expected} bytes); retry it")
+    tmp.replace(d / f"{index}.part")      # a retried chunk simply overwrites
+    return {"ok": True, "received": written}
+
+
+@app.post("/api/uploads/{uid}/complete")
+def complete_upload(uid: str):
+    d, meta = _upload(uid)
+    missing = [i for i in range(meta["chunks"]) if not (d / f"{i}.part").exists()]
+    if missing:
+        raise HTTPException(400, f"{len(missing)} chunk(s) missing, e.g. #{missing[0]}")
+    pid, pdir, ext = _new_project(meta["filename"])
+    with open(pdir / f"source{ext}", "wb") as out:
+        for i in range(meta["chunks"]):
+            with open(d / f"{i}.part", "rb") as part:
+                shutil.copyfileobj(part, out, length=4 * 1024 * 1024)
+    if (pdir / f"source{ext}").stat().st_size != meta["size"]:
+        shutil.rmtree(pdir)
+        raise HTTPException(400, "assembled file size doesn't match; please upload again")
+    shutil.rmtree(d)
+    return _finish_project(pid, pdir, meta["filename"], ext)
 
 
 @app.get("/api/projects/{pid}")
@@ -277,6 +401,24 @@ def get_project(pid: str):
 def delete_project(pid: str):
     shutil.rmtree(project_dir(pid))
     return {"ok": True}
+
+
+@app.get("/api/projects/{pid}/strip/{name}")
+def strip_file(pid: str, name: str):
+    if name not in ("filmstrip.jpg", "waveform.png"):
+        raise HTTPException(404)
+    d = project_dir(pid)
+    path = d / name
+    if not path.exists():                       # projects analyzed before strips existed
+        report = _read(d / "analysis.json")
+        if not report:
+            raise HTTPException(404, "not analyzed yet")
+        meta = _read(d / "project.json", {})
+        meta["strips"] = make_strips(d, report)
+        _write(d / "project.json", meta)
+        if not path.exists():
+            raise HTTPException(404)
+    return FileResponse(path, headers={"Cache-Control": "max-age=3600"})
 
 
 @app.get("/api/projects/{pid}/source")
@@ -317,13 +459,13 @@ def save_version(pid: str, req: PlanRequest):
 
 @app.get("/api/projects/{pid}/versions/{n}/{name}")
 def version_file(pid: str, n: int, name: str):
-    if name not in ("preview.mp4", "export.mp4", "grade.cube", "plan.json"):
+    if name not in ("preview.mp4", "proxy.mp4", "export.mp4", "grade.cube", "plan.json"):
         raise HTTPException(404)
     path = project_dir(pid) / "versions" / str(n) / name
     if not path.exists():
         raise HTTPException(404, "not rendered yet")
     project = _read(project_dir(pid) / "project.json")
-    download = f"{project['name']}-v{n}{Path(name).suffix}" if name != "preview.mp4" else None
+    download = f"{project['name']}-v{n}{Path(name).suffix}" if name not in ("preview.mp4", "proxy.mp4") else None
     return FileResponse(path, filename=download)
 
 

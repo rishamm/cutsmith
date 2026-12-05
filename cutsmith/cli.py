@@ -108,7 +108,7 @@ def cmd_edit(args):
                 error = f"render: {exc}"
                 break
             renders.append({"file": str(target), **summary})
-            print(f"  -> {target}  {summary}")
+            print(f"  -> {target}  { {k: v for k, v in summary.items() if k != 'timeline'} }")
 
     usage = getattr(planner, "last_usage", {}) or {}
     datalog.log_edit(edit_id, prompt=args.prompt, analysis=report, planner=name, plans=plans,
@@ -170,7 +170,8 @@ def cmd_planners(args):
 def cmd_render(args):
     src = Path(args.input)
     plan = EditPlan.model_validate_json(Path(args.plan).read_text())
-    print(render(plan, src, Path(args.output), analyze(src), preview=args.preview))
+    summary = render(plan, src, Path(args.output), analyze(src), preview=args.preview)
+    print({k: v for k, v in summary.items() if k != "timeline"})
 
 
 def cmd_preset(args):

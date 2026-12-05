@@ -80,3 +80,57 @@ def test_password_gate(client, monkeypatch):
     assert client.get("/api/planners", auth=("any", "s3cret")).status_code == 200
     monkeypatch.delenv("CUTSMITH_PASSWORD")
     assert client.get("/api/planners").status_code == 200       # off by default for local use
+
+
+def test_chunked_upload(client, clip, monkeypatch):
+    import cutsmith.web.app as webapp
+    monkeypatch.setattr(webapp, "CHUNK_SIZE", 20_000)          # force many chunks
+    data = clip.read_bytes()
+    init = client.post("/api/uploads", json={"filename": "big.mp4", "size": len(data)}).json()
+    assert init["chunks"] == -(-len(data) // 20_000) and init["chunks"] > 2
+    uid, cs = init["upload_id"], init["chunk_size"]
+    assert client.post(f"/api/uploads/{uid}/complete").status_code == 400      # nothing sent yet
+    for i in range(init["chunks"]):
+        assert client.put(f"/api/uploads/{uid}/{i}", content=data[i * cs:(i + 1) * cs]).status_code == 200
+    assert client.put(f"/api/uploads/{uid}/0", content=data[:cs]).status_code == 200   # retry overwrites
+    assert client.put(f"/api/uploads/{uid}/1", content=b"short").status_code == 400    # truncated chunk
+    assert client.put(f"/api/uploads/{uid}/1", content=data[cs:2 * cs]).status_code == 200
+    res = client.post(f"/api/uploads/{uid}/complete").json()
+    assert wait(client, res["job"])["analysis"]["duration"] == pytest.approx(3, abs=0.2)
+    assert client.get(f"/api/projects/{res['id']}/source").content == data           # byte-identical
+
+
+def test_chunked_upload_limits(client, monkeypatch):
+    import cutsmith.web.app as webapp
+    monkeypatch.setattr(webapp, "MAX_UPLOAD", 1000)
+    assert client.post("/api/uploads", json={"filename": "a.mp4", "size": 5000}).status_code == 413
+    assert client.post("/api/uploads", json={"filename": "a.txt", "size": 10}).status_code == 400
+    assert client.post("/api/uploads", json={"filename": "a.mp4", "size": 0}).status_code == 400
+    assert client.put("/api/uploads/0123456789abcdef/0", content=b"x").status_code == 404
+
+
+def test_editor_timeline_media(client, clip):
+    """The timeline editor needs thumbnails, a waveform, the cut list and an ungraded 1x proxy."""
+    with open(clip, "rb") as f:
+        r = client.post("/api/projects", files={"file": ("clip.mp4", f, "video/mp4")}).json()
+    pid = r["id"]
+    wait(client, r["job"])
+    p = client.get(f"/api/projects/{pid}").json()
+    assert p["strips"]["filmstrip"] and p["strips"]["waveform"] and p["strips"]["frames"] >= 3
+    for name in ("filmstrip.jpg", "waveform.png"):
+        assert client.get(f"/api/projects/{pid}/strip/{name}").status_code == 200
+    assert client.get(f"/api/projects/{pid}/strip/other.png").status_code == 404
+
+    # a manual cut from the editor: two pieces, double speed, square crop
+    plan = {"title": "Manual edit", "rationale": "", "speed": 2.0, "reframe": {"aspect": "1:1"},
+            "keep_segments": [{"start": 0.0, "end": 1.0}, {"start": 2.0, "end": 3.0}]}
+    n = wait(client, client.post(f"/api/projects/{pid}/versions", json={"plan": plan}).json()["job"])["versions"][0]
+    v = client.get(f"/api/projects/{pid}").json()["versions"][-1]
+    assert v["files"]["proxy.mp4"]
+    assert v["preview"]["timeline"]["ranges"] == [[0.0, 1.0], [2.0, 3.0]] and v["preview"]["timeline"]["speed"] == 2.0
+    assert client.get(f"/api/projects/{pid}/versions/{n}/proxy.mp4").status_code == 200
+    from cutsmith.analyze import probe
+    from cutsmith.web.app import project_dir
+    info = probe(project_dir(pid) / "versions" / str(n) / "proxy.mp4")
+    assert info["duration"] == pytest.approx(2.0, abs=0.15)          # 1x: both pieces at normal speed
+    assert info["width"] / info["height"] == pytest.approx(16 / 9, abs=0.02)   # uncropped
