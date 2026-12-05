@@ -1,12 +1,9 @@
 {
   "name": "Cutsmith",
   "image": "mcr.microsoft.com/devcontainers/python:3.12",
-  "postCreateCommand": {
-    "python": "pip install -r requirements.txt pytest httpx",
-    "ffmpeg": "sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core"
-  },
+  "postCreateCommand": "bash .devcontainer/setup.sh",
   "postAttachCommand": {
-    "web": "python -m cutsmith.web || echo 'Setup may still be running: try again in a minute, or run: pip install -r requirements.txt'"
+    "web": "bash .devcontainer/start.sh"
   },
   "forwardPorts": [
     8000
