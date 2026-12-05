@@ -8,33 +8,33 @@
 </head>
 <body>
 <header class="top">
-  <div class="brand"><span class="logo">✂</span> Cutsmith</div>
+  <div class="brand">Cutsmith</div>
   <div class="proj">
-    <button id="projBtn" class="ghost" title="Projects"><span id="projName">No project</span> ▾</button>
+    <button id="projBtn" class="ghost" title="Projects"><span id="projName">No project</span><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10l5 5 5-5"/></svg></button>
     <div id="projMenu" class="menu" hidden>
-      <label class="menu-item upload-item"><input id="fileInput2" type="file" accept="video/*" hidden>＋ New project (upload video)</label>
+      <label class="menu-item upload-item"><input id="fileInput2" type="file" accept="video/*" hidden>New project from video…</label>
       <div class="menu-sep"></div>
       <ul id="projList"></ul>
     </div>
   </div>
   <div class="spacer"></div>
   <div id="status" class="status" hidden><span class="spinner"></span><span id="statusText"></span></div>
-  <button id="undo" class="icon" title="Undo (Ctrl+Z)" disabled>↶</button>
-  <button id="redo" class="icon" title="Redo (Ctrl+Shift+Z)" disabled>↷</button>
+  <button id="undo" class="icon" title="Undo (Ctrl+Z)" disabled><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
+  <button id="redo" class="icon" title="Redo (Ctrl+Shift+Z)" disabled><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg></button>
   <select id="verSel" title="Version" disabled><option>No versions</option></select>
   <button id="exportBtn" class="primary" disabled>Export</button>
 </header>
 
 <div class="app">
   <nav class="rail" id="rail">
-    <button data-tool="ai" class="on"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/></svg></i><span>AI edit</span></button>
-    <button data-tool="media"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5v5l4-2.5z"/></svg></i><span>Media</span></button>
-    <button data-tool="color"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg></i><span>Color</span></button>
-    <button data-tool="text"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6h14M12 6v13"/></svg></i><span>Text</span></button>
-    <button data-tool="format"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="16" height="10" rx="1.5"/><path d="M8 3v4M16 17v4"/></svg></i><span>Format</span></button>
-    <button data-tool="speed"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="7.5"/><path d="M12 13l3.5-3M10 3h4"/></svg></i><span>Speed</span></button>
-    <button data-tool="audio"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></i><span>Audio</span></button>
-    <button data-tool="versions"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg></i><span>Versions</span></button>
+    <button data-tool="ai" class="on"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/></svg></i><span>AI edit</span></button>
+    <button data-tool="media"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5v5l4-2.5z"/></svg></i><span>Media</span></button>
+    <button data-tool="color"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg></i><span>Color</span></button>
+    <button data-tool="text"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6h14M12 6v13"/></svg></i><span>Text</span></button>
+    <button data-tool="format"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="16" height="10" rx="1.5"/><path d="M8 3v4M16 17v4"/></svg></i><span>Format</span></button>
+    <button data-tool="speed"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="7.5"/><path d="M12 13l3.5-3M10 3h4"/></svg></i><span>Speed</span></button>
+    <button data-tool="audio"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></i><span>Audio</span></button>
+    <button data-tool="versions"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg></i><span>Versions</span></button>
   </nav>
 
   <aside class="panel" id="panel">
@@ -48,7 +48,7 @@
       <div class="field"><label>Variations</label>
         <select id="variants"><option value="1">1 version</option><option value="2">2 versions</option><option value="3">3 versions</option></select></div>
       <label class="check"><input id="revise" type="checkbox" checked> Change the current version (untick to start fresh)</label>
-      <button id="send" class="primary wide">Generate ✦</button>
+      <button id="send" class="primary wide">Generate</button>
     </section>
 
     <!-- Media -->
@@ -72,20 +72,20 @@
       <button id="resetGrade" class="ghost small">Reset adjustments</button>
       <h3>Color script <span class="muted">grade changes along the story</span></h3>
       <div id="beats"></div>
-      <button id="addBeat" class="small">＋ New mood at playhead</button>
+      <button id="addBeat" class="small">Add mood at playhead</button>
     </section>
 
     <!-- Text -->
     <section class="tool" data-tool="text" hidden>
       <h2>Text</h2>
-      <button id="addText" class="primary wide">＋ Add text at playhead</button>
+      <button id="addText" class="primary wide">Add text at playhead</button>
       <div id="textList" class="list"></div>
       <div id="textEdit" class="sub" hidden>
         <textarea id="tx_text" rows="2"></textarea>
         <div class="field two"><label>Start <input id="tx_start" type="number" step="0.1" min="0"></label>
           <label>End <input id="tx_end" type="number" step="0.1" min="0"></label></div>
         <div class="field"><label>Position</label>
-          <div class="seg" id="tx_pos"><button data-v="top">Top</button><button data-v="center">Center</button><button data-v="lower_third">Lower ⅓</button><button data-v="bottom">Bottom</button></div></div>
+          <div class="seg" id="tx_pos"><button data-v="top">Top</button><button data-v="center">Center</button><button data-v="lower_third">Lower third</button><button data-v="bottom">Bottom</button></div></div>
         <div class="row"><label>Size</label><input id="tx_size" type="range" min="0.03" max="0.15" step="0.005"><output id="tx_size_o"></output></div>
         <label class="check"><input id="tx_box" type="checkbox"> Background box</label>
         <button id="delText" class="danger small">Delete text</button>
@@ -97,8 +97,8 @@
       <h2>Format</h2>
       <div class="aspects" id="aspects"></div>
       <div id="focus">
-        <div class="row"><label>Focus ↔</label><input id="focus_x" type="range" min="0" max="1" step="0.01"><output id="focus_x_o"></output></div>
-        <div class="row"><label>Focus ↕</label><input id="focus_y" type="range" min="0" max="1" step="0.01"><output id="focus_y_o"></output></div>
+        <div class="row"><label>Horizontal</label><input id="focus_x" type="range" min="0" max="1" step="0.01"><output id="focus_x_o"></output></div>
+        <div class="row"><label>Vertical</label><input id="focus_y" type="range" min="0" max="1" step="0.01"><output id="focus_y_o"></output></div>
       </div>
       <h3>Fades</h3>
       <div class="row"><label>Fade in</label><input id="fade_in" type="range" min="0" max="3" step="0.1"><output id="fade_in_o"></output></div>
@@ -117,12 +117,12 @@
     <!-- Audio -->
     <section class="tool" data-tool="audio" hidden>
       <h2>Audio</h2>
-      <label class="switch"><input id="a_mute" type="checkbox"><span></span> Mute</label>
-      <label class="switch"><input id="a_norm" type="checkbox"><span></span> Even out loudness</label>
+      <label class="switch"><input id="a_mute" type="checkbox">Mute</label>
+      <label class="switch"><input id="a_norm" type="checkbox">Even out loudness</label>
       <div class="field"><label>Target</label>
         <select id="a_lufs"><option value="-14">Social (−14 LUFS)</option><option value="-16">Podcast (−16 LUFS)</option><option value="-23">Broadcast (−23 LUFS)</option></select></div>
       <h3>Pauses</h3>
-      <label class="switch"><input id="sr_on" type="checkbox"><span></span> Remove pauses</label>
+      <label class="switch"><input id="sr_on" type="checkbox">Remove pauses</label>
       <div class="row"><label>Longer than</label><input id="sr_min" type="range" min="0.3" max="2" step="0.05"><output id="sr_min_o"></output></div>
       <p class="hint">Pauses are found and cut when you render. Turning this on or off resets manual cuts.</p>
     </section>
@@ -132,8 +132,8 @@
       <h2>Versions</h2>
       <div id="versions" class="versions"></div>
       <div id="verActions" hidden>
-        <div class="btnrow"><button id="up" title="Good edit">👍 Good</button><button id="down" title="Bad edit">👎 Bad</button>
-          <button id="preset" title="Save this style as a reusable preset">★ Preset</button></div>
+        <div class="btnrow"><button id="up" title="Good edit">Good edit</button><button id="down" title="Bad edit">Bad edit</button>
+          <button id="preset" title="Save this style as a reusable preset">Save as preset</button></div>
         <details><summary>Plan JSON (advanced)</summary>
           <textarea id="planJson" spellcheck="false"></textarea>
           <button id="applyJson" class="small">Apply to editor</button>
@@ -172,36 +172,36 @@
       </div>
     </div>
     <div class="transport">
-      <button id="toStart" class="icon" title="Go to start (Home)">⏮</button>
-      <button id="stepBack" class="icon" title="Back one frame (←)">◀︎</button>
-      <button id="play" class="icon play" title="Play / pause (Space)">▶</button>
-      <button id="stepFwd" class="icon" title="Forward one frame (→)">▶︎</button>
+      <button id="toStart" class="icon" title="Go to start (Home)"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 5v14"/><path d="M18 6l-9 6 9 6z"/></svg></button>
+      <button id="stepBack" class="icon" title="Back one frame (Left arrow)"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg></button>
+      <button id="play" class="icon play" title="Play / pause (Space)"></button>
+      <button id="stepFwd" class="icon" title="Forward one frame (Right arrow)"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>
       <span class="tc"><b id="tcNow">00:00.0</b> / <span id="tcTotal">00:00.0</span></span>
       <div class="spacer"></div>
-      <button id="compare" class="ghost small" title="Hold to see the footage without the grade">Hold: before</button>
+      <button id="compare" class="ghost small" title="Hold to see the footage without the grade">Hold to compare</button>
     </div>
   </section>
 </div>
 
 <section class="timeline" id="timeline">
   <div class="tl-tools">
-    <button id="splitBtn" title="Split at playhead (S)">✂ Split</button>
-    <button id="delBtn" title="Delete selected (Del)">🗑 Delete</button>
-    <button id="tlText" title="Add text at playhead">T Text</button>
+    <button id="splitBtn" title="Split at playhead (S)">Split</button>
+    <button id="delBtn" title="Delete selected (Del)">Delete</button>
+    <button id="tlText" title="Add text at playhead">Add text</button>
     <span class="tl-info muted" id="tlInfo"></span>
     <div class="spacer"></div>
-    <button id="zoomOut" class="icon" title="Zoom out">−</button>
+    <button id="zoomOut" class="icon" title="Zoom out"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg></button>
     <input id="zoom" type="range" min="0" max="100" value="0" title="Zoom">
-    <button id="zoomIn" class="icon" title="Zoom in">＋</button>
+    <button id="zoomIn" class="icon" title="Zoom in"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5v14"/></svg></button>
     <button id="zoomFit" class="small ghost">Fit</button>
   </div>
   <div class="tl-body">
     <div class="tl-heads">
       <div class="h-ruler"></div>
-      <div class="h-video">▶ Video</div>
-      <div class="h-text">T Text</div>
-      <div class="h-color">● Color</div>
-      <div class="h-audio">♪ Audio</div>
+      <div class="h-video">Video</div>
+      <div class="h-text">Text</div>
+      <div class="h-color">Color</div>
+      <div class="h-audio">Audio</div>
     </div>
     <div class="tl-scroll" id="tlScroll">
       <div class="tl-inner" id="tlInner">

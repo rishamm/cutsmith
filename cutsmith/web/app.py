@@ -162,7 +162,7 @@ def make_strips(d: Path, report: dict) -> dict:
     strips = {"frames": frames, "w": tw, "h": th, "filmstrip": (d / "filmstrip.jpg").exists(), "waveform": False}
     if report.get("has_audio"):
         subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(src), "-filter_complex",
-                        "aformat=channel_layouts=mono,showwavespic=s=4000x96:colors=#7fd1ae",
+                        "aformat=channel_layouts=mono,showwavespic=s=4000x96:colors=#5b7fb5",
                         "-frames:v", "1", str(d / "waveform.png")], check=False)
         strips["waveform"] = (d / "waveform.png").exists()
     return strips
