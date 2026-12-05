@@ -250,6 +250,9 @@ def build_command(plan: EditPlan, src: Path, out: Path, workdir: Path, analysis:
                "output_sec": round(out_dur, 2), "size": f"{_even(w)}x{_even(h)}", "lut": str(cube)}
     if beats:
         summary["color_script"] = [f"{t:.1f}s {b.mood}" for t, _, b in beats]
+    # machine-readable timeline for editors (not printed by the CLI)
+    summary["timeline"] = {"ranges": [[s, e] for s, e in ranges], "speed": speed,
+                           "beats": [[t, ramp, b.mood, b.look.base_look] for t, ramp, b in beats]}
     return cmd, summary
 
 

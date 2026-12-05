@@ -1,4 +1,7 @@
-// Cutsmith web client: plain JS, no build step.
+// Cutsmith editor: plain JS, no build step.
+// Layout: tool rail + panel | live preview | multi-track timeline (video, text, color, audio).
+// Edits made by hand go into a draft plan and play back instantly (WebGL grade, HTML text,
+// virtual cuts over an ungraded proxy). "Render changes" turns the draft into a new version.
 const $ = (id) => document.getElementById(id);
 const api = async (path, opts = {}) => {
   const res = await fetch(path, opts);
@@ -12,30 +15,58 @@ const api = async (path, opts = {}) => {
 const json = (path, body) => api(path, body === undefined ? {} : {
   method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
 }).then((r) => r.json());
+const clone = (x) => JSON.parse(JSON.stringify(x));
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const fmt = (s) => (s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${(+s).toFixed(1)}s`);
+const tc = (s) => { s = Math.max(0, s || 0); const m = Math.floor(s / 60); return `${String(m).padStart(2, "0")}:${(s - m * 60).toFixed(1).padStart(4, "0")}`; };
 
-const state = { project: null, versions: [], selected: null, plan: null, mode: "version", busy: 0 };
-
-const LOOKS = ["none", "natural", "teal_orange", "warm_film", "cool_cinematic", "bleach_bypass", "noir",
-  "moody_green", "pastel_dream", "vibrant_pop", "vintage_fade", "golden_hour"];
+const LOOKS = {
+  none: ["Original", "#6f7378", "#c4c7cc"], natural: ["Natural", "#5f7f64", "#e2cfae"],
+  teal_orange: ["Teal & orange", "#1f6f78", "#f39c4a"], warm_film: ["Warm film", "#7d4f26", "#f2c88a"],
+  cool_cinematic: ["Cool cinema", "#1d3557", "#a8c5da"], bleach_bypass: ["Bleach", "#45453f", "#cdc9be"],
+  noir: ["Noir", "#050505", "#f0f0f0"], moody_green: ["Moody green", "#1e3b2f", "#8fa98a"],
+  pastel_dream: ["Pastel", "#e9a8c4", "#b9e3f2"], vibrant_pop: ["Vibrant", "#ff3d7f", "#ffd23f"],
+  vintage_fade: ["Vintage", "#8e7a6b", "#e8d8b8"], golden_hour: ["Golden hour", "#c4572a", "#ffd27a"],
+};
+const swatch = (l) => `linear-gradient(120deg, ${LOOKS[l]?.[1] || "#555"}, ${LOOKS[l]?.[2] || "#aaa"})`;
 const SLIDERS = [ // field, label, min, max, step
-  ["intensity", "Intensity", 0, 1, 0.01], ["exposure", "Exposure", -2, 2, 0.05],
-  ["contrast", "Contrast", 0.5, 1.6, 0.01], ["saturation", "Saturation", 0, 1.6, 0.01],
-  ["temperature", "Temperature", -1, 1, 0.01], ["tint", "Tint", -1, 1, 0.01],
-  ["fade", "Fade", 0, 0.3, 0.01], ["vignette", "Vignette", 0, 1, 0.01], ["grain", "Grain", 0, 1, 0.01],
+  ["intensity", "Strength", 0, 1, 0.01], ["exposure", "Exposure", -2, 2, 0.05], ["contrast", "Contrast", 0.5, 1.6, 0.01],
+  ["saturation", "Saturation", 0, 1.6, 0.01], ["temperature", "Warmth", -1, 1, 0.01], ["tint", "Tint", -1, 1, 0.01],
+  ["gamma", "Midtones", 0.7, 1.4, 0.01], ["fade", "Fade", 0, 0.3, 0.01], ["vignette", "Vignette", 0, 1, 0.01], ["grain", "Grain", 0, 1, 0.01],
 ];
+const ASPECTS = { original: null, "16:9": 16 / 9, "9:16": 9 / 16, "1:1": 1, "4:5": 4 / 5 };
 const SUGGESTIONS = ["Turn this into a TikTok, cut the pauses", "Tell it as a story, go from cold to warm",
   "Cinematic teal & orange, fade in and out", "Black and white, gritty, with grain", "Make a 30 second highlight reel"];
 
-// ------------------------------------------------------------ UI helpers
+const defaultLook = () => ({ base_look: "none", intensity: 1, auto_balance: true, exposure: 0, contrast: 1, saturation: 1,
+  temperature: 0, tint: 0, lift: 0, gamma: 1, gain: 1, shadows: { hue: 0, amount: 0 }, highlights: { hue: 0, amount: 0 },
+  fade: 0, vignette: 0, grain: 0 });
+const defaultPlan = () => ({ title: "Manual edit", rationale: "Edited by hand in the timeline editor.", keep_segments: [],
+  silence_removal: { enabled: false, min_silence_sec: 0.6, padding_sec: 0.12, threshold_db: -35 }, speed: 1,
+  reframe: { aspect: "original", focus_x: 0.5, focus_y: 0.5 }, look: defaultLook(), color_script: [], text_overlays: [],
+  transitions: { fade_in: 0, fade_out: 0 }, audio: { normalize: false, target_lufs: -14, mute: false }, max_duration: null });
+const normalize = (p) => { const d = defaultPlan(); return { ...d, ...p, look: { ...d.look, ...p.look },
+  reframe: { ...d.reframe, ...p.reframe }, transitions: { ...d.transitions, ...p.transitions }, audio: { ...d.audio, ...p.audio },
+  silence_removal: { ...d.silence_removal, ...p.silence_removal } }; };
+
+const S = {
+  project: null, versions: [], selected: null, base: null, draft: null, clips: [], bounds: [], pmap: [[0, 0, 0]],
+  cutsChanged: false, saved: "", undo: [], redo: [], sel: null, textSel: null, mode: "edit", T: 0, pps: 40,
+  busy: 0, compare: false, tool: "ai", scrubbing: false,
+};
+const video = $("video"), canvas = $("canvas");
+
+// ------------------------------------------------------------ status + toast
 function toast(msg, err = false) {
   const t = $("toast"); t.textContent = msg; t.className = "toast" + (err ? " err" : ""); t.hidden = false;
   clearTimeout(toast.timer); toast.timer = setTimeout(() => (t.hidden = true), err ? 7000 : 3500);
 }
 function busy(on, text = "") {
-  state.busy += on ? 1 : -1;
-  $("status").hidden = state.busy <= 0;
+  S.busy += on ? 1 : -1;
+  $("status").hidden = S.busy <= 0;
   if (text) $("statusText").textContent = text;
-  $("send").disabled = state.busy > 0;
+  for (const id of ["send", "renderBtn", "exportGo"]) $(id).disabled = S.busy > 0;
 }
 async function waitJob(jid, label) {
   busy(true, label);
@@ -49,17 +80,78 @@ async function waitJob(jid, label) {
     }
   } finally { busy(false); }
 }
-const fmt = (s) => (s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${(+s).toFixed(1)}s`);
-const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+// ------------------------------------------------------------ time model
+// Source seconds -> proxy seconds (the proxy is the rendered cut at 1x, uncropped, ungraded).
+function srcToProxy(t) {
+  for (const [s, e, p] of S.pmap) if (t >= s - 1e-3 && t <= e + 1e-3) return p + clamp(t, s, e) - s;
+  return 0;
+}
+const speed = () => S.draft?.speed || 1;
+const clipDur = (c) => (c.e - c.s) / speed();
+const total = () => S.clips.reduce((a, c) => a + clipDur(c), 0);
+const clipStarts = () => { let acc = 0; return S.clips.map((c) => { const t = acc; acc += clipDur(c); return t; }); };
+function draftToSrc(T) {
+  let acc = 0;
+  for (let k = 0; k < S.clips.length; k++) {
+    const c = S.clips[k], d = clipDur(c);
+    if (T < acc + d || k === S.clips.length - 1) return { k, src: clamp(c.s + (T - acc) * speed(), c.s, c.e) };
+    acc += d;
+  }
+  return { k: 0, src: 0 };
+}
+function srcToDraft(t) {
+  let acc = 0;
+  for (const c of S.clips) {
+    if (t < c.s) return acc;
+    if (t <= c.e) return acc + (t - c.s) / speed();
+    acc += clipDur(c);
+  }
+  return acc;
+}
+// Where the proxy is relative to the draft: inside clip k, or before clip k (needs a jump), or past the end.
+function locateProxy(p) {
+  let acc = 0;
+  for (let k = 0; k < S.clips.length; k++) {
+    const c = S.clips[k], ps = srcToProxy(c.s), pe = srcToProxy(c.e);
+    if (p < ps - 0.02) return { k, T: acc, jump: ps };
+    if (p < pe - 0.03) return { k, T: acc + Math.max(0, p - ps) / speed() };
+    acc += clipDur(c);
+  }
+  return { k: S.clips.length - 1, T: acc, end: true };
+}
+function seek(T) {
+  S.T = clamp(T, 0, S.mode === "edit" ? total() : (video.duration || total()));
+  if (S.mode === "edit") video.currentTime = srcToProxy(draftToSrc(S.T).src);
+  else video.currentTime = S.T;
+  showTime();
+}
 
 // ------------------------------------------------------------ projects
 async function loadProjects() {
   const list = await json("/api/projects");
-  $("projects").innerHTML = list.map((p) => `
-    <li data-id="${p.id}" class="${state.project?.id === p.id ? "on" : ""}">
-      <span>${esc(p.name)}</span><small>${p.versions} v</small></li>`).join("") ||
-    `<li class="muted">No projects yet</li>`;
-  document.querySelectorAll("#projects li[data-id]").forEach((li) => (li.onclick = () => openProject(li.dataset.id)));
+  const item = (p) => `<li data-id="${p.id}" class="${S.project?.id === p.id ? "on" : ""}"><span>${esc(p.name)}</span>
+    <small class="muted">${p.versions} v</small><button data-del="${p.id}" title="Delete project">✕</button></li>`;
+  $("projects").innerHTML = list.map(item).join("") || `<li class="muted">No projects yet</li>`;
+  $("projList").innerHTML = list.map((p) => `<li data-id="${p.id}" class="${S.project?.id === p.id ? "on" : ""}">
+    <span>${esc(p.name)}</span><small class="muted">${p.versions} v</small></li>`).join("") || `<li class="muted">No projects yet</li>`;
+  document.querySelectorAll("#projects li[data-id], #projList li[data-id]").forEach((li) => (li.onclick = (e) => {
+    if (e.target.dataset.del) return deleteProject(e.target.dataset.del);
+    $("projMenu").hidden = true;
+    if (S.project?.id !== li.dataset.id && confirmDiscard()) openProject(li.dataset.id);
+  }));
+  return list;
+}
+async function deleteProject(id) {
+  if (!confirm("Delete this project and all its versions?")) return;
+  await api(`/api/projects/${id}`, { method: "DELETE" });
+  if (S.project?.id === id) { S.project = null; showEmpty(); }
+  loadProjects();
+}
+function showEmpty() {
+  $("empty").hidden = false; $("frame").hidden = true; $("projName").textContent = "No project";
+  $("exportBtn").disabled = true; $("verSel").disabled = true; video.removeAttribute("src");
+  S.clips = []; S.draft = null; renderTimeline();
 }
 
 async function uploadChunked(file) {
@@ -70,8 +162,7 @@ async function uploadChunked(file) {
     const blob = file.slice(i * init.chunk_size, Math.min(file.size, (i + 1) * init.chunk_size));
     for (let attempt = 1; ; attempt++) {
       try {
-        await api(`/api/uploads/${init.upload_id}/${i}`, { method: "PUT", body: blob,
-          headers: { "Content-Type": "application/octet-stream" } });
+        await api(`/api/uploads/${init.upload_id}/${i}`, { method: "PUT", body: blob, headers: { "Content-Type": "application/octet-stream" } });
         break;
       } catch (e) {
         if (attempt >= 4) throw new Error(`Upload failed at ${Math.round((i / init.chunks) * 100)}%: ${e.message}`);
@@ -85,30 +176,29 @@ async function uploadChunked(file) {
   $("statusText").textContent = "Finishing upload";
   return json(`/api/uploads/${init.upload_id}/complete`, {});
 }
-
 async function upload(file) {
-  if (!file) return;
+  if (!file || !confirmDiscard()) return;
+  $("projMenu").hidden = true;
   busy(true, `Uploading ${file.name}`);
   let res;
-  try { res = await uploadChunked(file); }
-  catch (e) { busy(false); return toast(e.message, true); }
+  try { res = await uploadChunked(file); } catch (e) { busy(false); return toast(e.message, true); }
   busy(false);
   await loadProjects();
-  await openProject(res.id);
-  try { await waitJob(res.job, "Analyzing footage"); await openProject(res.id); toast("Ready. Describe your edit."); }
+  try { await waitJob(res.job, "Analyzing footage"); await openProject(res.id); openTool("ai"); $("prompt").focus(); toast("Ready. Describe your edit, or edit on the timeline."); }
   catch (e) { toast(e.message, true); }
 }
 
 async function openProject(id, selectN = null) {
   const p = await json(`/api/projects/${id}`);
-  state.project = p; state.versions = p.versions;
-  $("empty").hidden = true; $("playerWrap").hidden = false; $("panel").hidden = false;
-  $("projectTitle").textContent = p.name;
+  S.project = p; S.versions = p.versions;
+  $("projName").textContent = p.name;
   renderChips(p.analysis);
   renderVersions();
   loadProjects();
+  if (!p.analysis) { toast("This video is still being analyzed."); return; }
+  $("empty").hidden = true; $("frame").hidden = false;
   const pick = selectN ?? (p.versions.length ? p.versions[p.versions.length - 1].n : null);
-  if (pick) await selectVersion(pick); else { state.selected = null; $("detail").hidden = true; setMode("live"); }
+  await loadVersion(pick);
 }
 
 function renderChips(a) {
@@ -120,165 +210,475 @@ function renderChips(a) {
 }
 
 // ------------------------------------------------------------ versions
+const vbase = (n) => `/api/projects/${S.project.id}/versions/${n}`;
 function renderVersions() {
-  const vs = [...state.versions].reverse();
+  const vs = [...S.versions].reverse();
+  $("verSel").disabled = !vs.length;
+  $("verSel").innerHTML = vs.map((v) => `<option value="${v.n}" ${v.n === S.selected ? "selected" : ""}>v${v.n} · ${esc(v.title)}</option>`).join("")
+    || `<option>No versions yet</option>`;
   $("versions").innerHTML = vs.map((v) => {
-    const fb = v.feedback ? `<span class="badge ${v.feedback === "accepted" ? "good" : "bad"}">${v.feedback === "accepted" ? "👍" : "👎"}</span>` : "";
+    const fb = v.feedback ? `<span>${v.feedback === "accepted" ? "👍" : "👎"}</span>` : "";
     const cost = v.usage?.cost_usd ? ` · $${v.usage.cost_usd}` : "";
     const out = v.preview ? ` · ${fmt(v.preview.output_sec)} · ${v.preview.size}` : "";
     const warn = v.warnings?.length ? `<div class="warn">⚠ ${v.warnings.length} fix${v.warnings.length > 1 ? "es" : ""} applied by checker</div>` : "";
-    return `<div class="vcard ${state.selected === v.n ? "on" : ""}" data-n="${v.n}">
+    return `<div class="vcard ${S.selected === v.n ? "on" : ""}" data-n="${v.n}">
       <div class="t"><span>v${v.n} · ${esc(v.title)}</span>${fb}</div>
       <div class="meta">${esc(v.planner)}${out}${cost}${v.files["export.mp4"] ? " · exported" : ""}</div>
-      ${v.prompt ? `<div class="why"><span class="muted">“${esc(v.prompt.slice(0, 110))}”</span></div>` : ""}
+      ${v.prompt ? `<div class="why">“${esc(v.prompt.slice(0, 110))}”</div>` : ""}
       <div class="why">${esc(v.rationale)}</div>${warn}</div>`;
-  }).join("") || `<p class="muted">No versions yet. Describe an edit above.</p>`;
-  document.querySelectorAll(".vcard").forEach((el) => (el.onclick = () => selectVersion(+el.dataset.n)));
+  }).join("") || `<p class="muted">No versions yet. Use AI edit, or edit on the timeline and press Render changes.</p>`;
+  document.querySelectorAll(".vcard").forEach((el) => (el.onclick = () => { if (+el.dataset.n !== S.selected && confirmDiscard()) loadVersion(+el.dataset.n); }));
+  $("verActions").hidden = !S.selected;
+  $("exportBtn").disabled = !S.project;
 }
 
-async function selectVersion(n) {
-  state.selected = n;
-  const base = `/api/projects/${state.project.id}/versions/${n}`;
-  state.plan = await json(`${base}/plan.json`);
+async function loadVersion(n) {
+  const a = S.project.analysis, dur = a.duration;
+  const source = `/api/projects/${S.project.id}/source`;
+  let plan = defaultPlan(), ranges = [[0, dur]], src = source, pmap = [[0, dur, 0]];
+  S.selected = n;
+  if (n) {
+    const v = S.versions.find((x) => x.n === n);
+    plan = await json(`${vbase(n)}/plan.json`);
+    const tl = v.preview?.timeline;
+    if (tl) ranges = tl.ranges;
+    else if (plan.keep_segments?.length) ranges = plan.keep_segments.map((s) => [s.start, s.end]);
+    if (tl && v.files["proxy.mp4"]) {
+      src = `${vbase(n)}/proxy.mp4`; let acc = 0;
+      pmap = ranges.map(([s, e]) => { const m = [s, e, acc]; acc += e - s; return m; });
+    }
+    $("planJson").value = JSON.stringify(plan, null, 2);
+  }
+  S.base = normalize(plan); S.draft = clone(S.base); S.bounds = ranges; S.pmap = pmap; S.proxySrc = src;
+  S.clips = ranges.map(([s, e]) => ({ s, e })); S.cutsChanged = false;
+  S.undo = []; S.redo = []; S.sel = null; S.textSel = null; S.saved = snapshot(); S.T = 0;
   renderVersions();
-  $("detail").hidden = false;
-  $("planJson").value = JSON.stringify(state.plan, null, 2);
-  fillGrade(state.plan.look);
-  const v = state.versions.find((x) => x.n === n);
-  $("dlVideo").href = v.files["export.mp4"] ? `${base}/export.mp4` : `${base}/preview.mp4`;
-  $("dlVideo").textContent = v.files["export.mp4"] ? "⬇ Video (full)" : "⬇ Video (preview)";
-  $("dlCube").href = `${base}/grade.cube`; $("dlPlan").href = `${base}/plan.json`;
-  $("modeVersion").disabled = false;
-  setMode("version");
+  setMode("edit", true);
+  zoomFit();
+  refresh();
 }
 
-// ------------------------------------------------------------ edit
+function confirmDiscard() {
+  return !isDirty() || confirm("You have unsaved changes on the timeline. Discard them?");
+}
+
+// ------------------------------------------------------------ draft + undo
+const snapshot = () => JSON.stringify({ d: S.draft, c: S.clips, x: S.cutsChanged });
+const isDirty = () => !!S.draft && snapshot() !== S.saved;
+function restore(snap) { const o = JSON.parse(snap); S.draft = o.d; S.clips = o.c; S.cutsChanged = o.x; }
+let lastKey = "", lastAt = 0;
+function edit(fn, key = "") {
+  if (!S.draft) return;
+  const now = Date.now();
+  if (!(key && key === lastKey && now - lastAt < 1200)) { S.undo.push(snapshot()); S.redo = []; if (S.undo.length > 200) S.undo.shift(); }
+  lastKey = key; lastAt = now;
+  fn();
+  refresh();
+}
+function undo() { if (!S.undo.length) return; S.redo.push(snapshot()); restore(S.undo.pop()); lastKey = ""; refresh(); seek(Math.min(S.T, total())); }
+function redo() { if (!S.redo.length) return; S.undo.push(snapshot()); restore(S.redo.pop()); lastKey = ""; refresh(); seek(Math.min(S.T, total())); }
+
+function refresh() {
+  if (!S.draft) return;
+  if (S.T > total()) S.T = total();
+  renderTimeline(); syncPanels(); renderTexts(); ensureLuts(); layoutFrame(); showTime();
+  const dirty = isDirty();
+  $("draftBar").hidden = !dirty;
+  $("undo").disabled = !S.undo.length; $("redo").disabled = !S.redo.length;
+  video.playbackRate = S.mode === "edit" ? speed() : 1;
+  video.muted = S.mode === "edit" && S.draft.audio.mute;
+  $("viewLabel").textContent = S.mode === "edit" ? (gl ? "Live preview of your edit" : "Live preview (grade needs WebGL2)")
+    : `Rendered preview of v${S.selected}${dirty ? " (without unsaved changes)" : ""}`;
+}
+
+function buildPlan() {
+  const p = clone(S.draft), T = total();
+  if (S.cutsChanged) {
+    p.keep_segments = S.clips.map((c) => ({ start: +c.s.toFixed(3), end: +c.e.toFixed(3) }));
+    p.silence_removal.enabled = false; p.max_duration = null;
+  }
+  p.text_overlays = p.text_overlays.filter((t) => t.start < T - 0.1).map((t) => ({ ...t, end: Math.min(t.end, T) }));
+  if (S.selected) p.title = p.title.replace(/ \(edited\)$/, "") + " (edited)";
+  return p;
+}
+async function renderChanges() {
+  if (!S.project) return;
+  try {
+    const { job } = await json(`/api/projects/${S.project.id}/versions`, { plan: buildPlan(), parent: S.selected, note: "manual edit in timeline editor" });
+    const res = await waitJob(job, "Rendering your changes");
+    S.saved = snapshot(); // allow switching without the discard prompt
+    await openProject(S.project.id, res.versions[0]);
+    toast(`Saved as v${res.versions[0]}`);
+    return res.versions[0];
+  } catch (e) { toast(e.message, true); }
+}
+
+// ------------------------------------------------------------ AI edit
 async function sendEdit() {
   const prompt = $("prompt").value.trim();
+  if (!S.project) return toast("Upload a video first.", true);
   if (!prompt) return toast("Describe the edit you want first.", true);
-  const body = { prompt, planner: $("planner").value || null, variants: +$("variants").value,
-    parent: $("revise").checked ? state.selected : null };
+  if (isDirty() && !confirm("The AI works from the last rendered version, so your unsaved timeline changes will be dropped. Continue?")) return;
+  const body = { prompt, planner: $("planner").value || null, variants: +$("variants").value, parent: $("revise").checked ? S.selected : null };
   try {
-    const { job } = await json(`/api/projects/${state.project.id}/edit`, body);
+    const { job } = await json(`/api/projects/${S.project.id}/edit`, body);
     const res = await waitJob(job, "Planning the edit");
-    await openProject(state.project.id, res.versions[0]);
+    S.saved = snapshot();
+    await openProject(S.project.id, res.versions[0]);
     toast(`Created ${res.versions.map((n) => "v" + n).join(", ")}`);
   } catch (e) { toast(e.message, true); }
 }
 
-function currentPlanFromUI() {
-  if (!$("tab-plan").hidden) return JSON.parse($("planJson").value);
-  const plan = structuredClone(state.plan);
-  plan.look = { ...plan.look, ...readGrade() };
-  return plan;
+// ------------------------------------------------------------ timeline
+function renderTimeline() {
+  const inner = $("tlInner"), T = S.draft ? total() : 0, pps = S.pps;
+  inner.style.width = `${Math.max(T * pps + 60, $("tlScroll").clientWidth)}px`;
+  // ruler
+  const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300];
+  const step = steps.find((s) => s * pps >= 70) || 600;
+  let ticks = "";
+  for (let t = 0; t <= T + step; t += step) {
+    ticks += `<div class="tick" style="left:${t * pps}px">${tc(t).replace(/\.0$/, "")}</div>`;
+    for (let m = 1; m < 4; m++) ticks += `<div class="tick minor" style="left:${(t + (m * step) / 4) * pps}px"></div>`;
+  }
+  $("ruler").innerHTML = ticks;
+  if (!S.draft) { for (const id of ["trVideo", "trText", "trColor", "trAudio"]) $(id).innerHTML = ""; return; }
+
+  const starts = clipStarts(), a = S.project.analysis, st = S.project.strips, sp = speed();
+  const film = st?.filmstrip ? `/api/projects/${S.project.id}/strip/filmstrip.jpg` : null;
+  const wave = st?.waveform ? `/api/projects/${S.project.id}/strip/waveform.png` : null;
+  // video clips with filmstrip thumbnails
+  $("trVideo").innerHTML = S.clips.map((c, k) => {
+    const x = starts[k] * pps, w = clipDur(c) * pps;
+    let thumbs = "";
+    if (film) {
+      const th = 50, tw = (st.w * th) / st.h, n = Math.min(200, Math.ceil(w / tw));
+      for (let i = 0; i < n; i++) {
+        const t = c.s + ((i + 0.5) * tw / pps) * sp;
+        const idx = clamp(Math.floor((t / a.duration) * st.frames), 0, st.frames - 1);
+        thumbs += `<div style="width:${tw}px;background-image:url(${film});background-size:${st.frames * tw}px ${th}px;background-position:${-idx * tw}px 0"></div>`;
+      }
+    }
+    const sel = S.sel?.kind === "clip" && S.sel.i === k;
+    return `<div class="clip ${sel ? "sel" : ""}" data-k="${k}" style="left:${x}px;width:${Math.max(4, w - 2)}px">
+      <div class="thumbs">${thumbs}</div><span class="lbl">${fmt(clipDur(c))}${sp !== 1 ? ` · ${sp}×` : ""}</span>
+      <div class="handle l" data-h="l"></div><div class="handle r" data-h="r"></div></div>`;
+  }).join("");
+  // text
+  $("trText").innerHTML = S.draft.text_overlays.map((t, i) => `<div class="tclip ${S.textSel === i ? "sel" : ""}" data-t="${i}"
+      style="left:${t.start * pps}px;width:${Math.max(6, (t.end - t.start) * pps)}px"><div class="handle l" data-h="l"></div>${esc(t.text)}<div class="handle r" data-h="r"></div></div>`).join("");
+  // color: one block for the main look, or one per color-script beat
+  const beats = beatsOut();
+  const blocks = beats.length ? beats.map((b, i) => ({ x: b.t, w: (beats[i + 1]?.t ?? T) - b.t, look: b.look.base_look, label: b.mood }))
+    : [{ x: 0, w: T, look: S.draft.look.base_look, label: LOOKS[S.draft.look.base_look]?.[0] || S.draft.look.base_look }];
+  $("trColor").innerHTML = blocks.map((b) => `<div class="cblock" style="left:${b.x * pps}px;width:${Math.max(4, b.w * pps - 2)}px;background:${swatch(b.look)}">${esc(b.label)}</div>`).join("");
+  // audio waveform, cut the same way as the video
+  $("trAudio").innerHTML = S.clips.map((c, k) => {
+    const x = starts[k] * pps, w = clipDur(c) * pps;
+    if (!a.has_audio || !wave) return `<div class="aclip none" style="left:${x}px;width:${Math.max(4, w - 2)}px"></div>`;
+    const full = (a.duration * pps) / sp;
+    return `<div class="aclip ${S.draft.audio.mute ? "muted" : ""}" style="left:${x}px;width:${Math.max(4, w - 2)}px;background-image:url(${wave});background-size:${full}px 100%;background-position:${(-c.s * pps) / sp}px 0"></div>`;
+  }).join("");
+  const cuts = S.clips.length;
+  $("tlInfo").textContent = `${cuts} clip${cuts > 1 ? "s" : ""} · ${fmt(T)}${S.cutsChanged ? " · manual cuts" : ""}`;
+  movePlayhead();
+}
+function movePlayhead() { $("playhead").style.left = `${S.T * S.pps}px`; }
+function showTime() {
+  $("tcNow").textContent = tc(S.T);
+  $("tcTotal").textContent = tc(S.mode === "edit" ? total() : video.duration || 0);
+  movePlayhead();
+  if (S.playing) { // keep the playhead in view
+    const sc = $("tlScroll"), x = S.T * S.pps;
+    if (x < sc.scrollLeft || x > sc.scrollLeft + sc.clientWidth - 40) sc.scrollLeft = x - 60;
+  }
+}
+const fitPps = () => Math.max(2, ($("tlScroll").clientWidth - 70) / Math.max(total(), 0.5));
+function zoomFit() { S.pps = fitPps(); $("zoom").value = 0; renderTimeline(); }
+function setZoom(v) { // slider 0..100 maps fit .. 200 px/s (log scale)
+  const lo = fitPps(), hi = Math.max(lo * 1.01, 200);
+  S.pps = lo * Math.pow(hi / lo, v / 100);
+  renderTimeline();
+  const sc = $("tlScroll"); sc.scrollLeft = S.T * S.pps - sc.clientWidth / 2;
 }
 
-async function saveVersion() {
-  let plan;
-  try { plan = currentPlanFromUI(); } catch (e) { return toast("Plan JSON is not valid: " + e.message, true); }
-  plan.title = plan.title.replace(/ \(adjusted\)$/, "") + " (adjusted)";
-  try {
-    const { job } = await json(`/api/projects/${state.project.id}/versions`,
-      { plan, parent: state.selected, note: "manual adjustment in web editor" });
-    const res = await waitJob(job, "Rendering your version");
-    await openProject(state.project.id, res.versions[0]);
-    toast(`Saved as v${res.versions[0]}`);
-  } catch (e) { toast(e.message, true); }
+function timeAt(e) { return clamp((e.clientX - $("tlInner").getBoundingClientRect().left) / S.pps, 0, total()); }
+function selectClip(k) { S.sel = k == null ? null : { kind: "clip", i: k }; S.textSel = null; renderTimeline(); }
+function selectText(i) {
+  S.textSel = i; S.sel = i == null ? null : { kind: "text", i };
+  if (i != null && S.tool !== "text") openTool("text");
+  refresh();
 }
 
-async function exportVersion() {
-  const n = state.selected;
-  try {
-    const { job } = await json(`/api/projects/${state.project.id}/versions/${n}/export`, {});
-    await waitJob(job, "Exporting full quality");
-    await openProject(state.project.id, n);
-    toast("Export ready. Use ⬇ Video (full).");
-  } catch (e) { toast(e.message, true); }
+function onTimelineDown(e) {
+  if (!S.draft || e.button !== 0) return;
+  const clipEl = e.target.closest(".clip"), textEl = e.target.closest(".tclip"), handle = e.target.dataset.h;
+  const x0 = e.clientX;
+  if (e.target.closest(".cblock")) { openTool("color"); seek(timeAt(e)); return; }
+  if (textEl) {
+    const i = +textEl.dataset.t, o = clone(S.draft.text_overlays[i]);
+    selectText(i);
+    let pushed = false;
+    drag(e, (ev) => {
+      const dt = (ev.clientX - x0) / S.pps, T = total();
+      if (!pushed && Math.abs(ev.clientX - x0) > 2) { S.undo.push(snapshot()); S.redo = []; pushed = true; }
+      if (!pushed) return;
+      const t = S.draft.text_overlays[i];
+      if (handle === "l") t.start = clamp(o.start + dt, 0, t.end - 0.2);
+      else if (handle === "r") t.end = clamp(o.end + dt, t.start + 0.2, T);
+      else { const len = o.end - o.start; t.start = clamp(o.start + dt, 0, Math.max(0, T - len)); t.end = t.start + len; }
+      t.start = +t.start.toFixed(2); t.end = +t.end.toFixed(2);
+      refresh();
+    });
+    return;
+  }
+  if (clipEl) {
+    const k = +clipEl.dataset.k;
+    if (handle) {
+      selectClip(k);
+      const c = S.clips[k], o = { ...c }, sp = speed();
+      const r = S.bounds.find(([s, en]) => c.s >= s - 1e-3 && c.e <= en + 1e-3) || [0, S.project.analysis.duration];
+      const minS = Math.max(r[0], S.clips[k - 1]?.e ?? -1), maxE = Math.min(r[1], S.clips[k + 1]?.s ?? Infinity);
+      let pushed = false;
+      drag(e, (ev) => {
+        const ds = ((ev.clientX - x0) / S.pps) * sp;
+        if (!pushed) { S.undo.push(snapshot()); S.redo = []; pushed = true; }
+        if (handle === "l") c.s = +clamp(o.s + ds, minS, c.e - 0.2).toFixed(3);
+        else c.e = +clamp(o.e + ds, c.s + 0.2, maxE).toFixed(3);
+        S.cutsChanged = true;
+        refresh();
+      }, () => { seek(Math.min(S.T, total())); });
+      return;
+    }
+    selectClip(k);
+    seek(timeAt(e));
+    return;
+  }
+  // ruler or empty track: move the playhead (drag to scrub)
+  selectClip(null); S.textSel = null;
+  S.scrubbing = true; seek(timeAt(e));
+  drag(e, (ev) => seek(timeAt(ev)), () => (S.scrubbing = false));
+}
+function drag(e, move, up) {
+  e.preventDefault();
+  const mm = (ev) => move(ev);
+  const mu = () => { window.removeEventListener("pointermove", mm); window.removeEventListener("pointerup", mu); up && up(); };
+  window.addEventListener("pointermove", mm); window.addEventListener("pointerup", mu);
 }
 
-async function feedback(verdict) {
-  try {
-    await json(`/api/projects/${state.project.id}/versions/${state.selected}/feedback`, { verdict });
-    await openProject(state.project.id, state.selected);
-    toast(verdict === "accepted" ? "Thanks! Marked as a good edit." : "Noted. Marked as a bad edit.");
-  } catch (e) { toast(e.message, true); }
+function split() {
+  if (!S.draft) return;
+  const starts = clipStarts();
+  const k = S.clips.findIndex((c, i) => S.T > starts[i] + 0.1 && S.T < starts[i] + clipDur(c) - 0.1);
+  if (k < 0) return toast("Move the playhead inside a clip to split it.");
+  edit(() => {
+    const c = S.clips[k], at = +(c.s + (S.T - starts[k]) * speed()).toFixed(3);
+    S.clips.splice(k, 1, { s: c.s, e: at }, { s: at, e: c.e });
+    S.cutsChanged = true; S.sel = { kind: "clip", i: k + 1 };
+  });
+}
+function deleteSelected() {
+  if (!S.sel) return toast("Select a clip or a text first.");
+  if (S.sel.kind === "text") {
+    edit(() => { S.draft.text_overlays.splice(S.sel.i, 1); S.sel = null; S.textSel = null; });
+    return;
+  }
+  if (S.clips.length < 2) return toast("This is the only clip left; trim it instead.");
+  const k = S.sel.i, a = clipStarts()[k], d = clipDur(S.clips[k]), b = a + d;
+  edit(() => {
+    S.clips.splice(k, 1);
+    // keep texts on the same moments: shift what came after the removed clip
+    S.draft.text_overlays = S.draft.text_overlays.map((t) => {
+      const s = t.start >= b ? t.start - d : t.start > a ? a : t.start;
+      const en = t.end >= b ? t.end - d : t.end > a ? a : t.end;
+      return { ...t, start: +s.toFixed(2), end: +en.toFixed(2) };
+    }).filter((t) => t.end - t.start >= 0.2);
+    S.cutsChanged = true; S.sel = null;
+  });
+  seek(Math.min(a, total()));
 }
 
-async function savePreset() {
-  const name = prompt("Preset name (e.g. My Brand Look):");
-  if (!name) return;
-  try {
-    await json(`/api/projects/${state.project.id}/versions/${state.selected}/preset`, { name });
-    toast(`Preset "${name}" saved. Mention it in a prompt to reuse it.`);
-  } catch (e) { toast(e.message, true); }
+// ------------------------------------------------------------ panels
+function openTool(name) {
+  S.tool = name;
+  document.querySelectorAll("#rail button").forEach((b) => b.classList.toggle("on", b.dataset.tool === name));
+  document.querySelectorAll(".tool").forEach((t) => (t.hidden = t.dataset.tool !== name));
 }
 
-// ------------------------------------------------------------ grade panel
-function buildGradePanel() {
-  $("g_base_look").innerHTML = LOOKS.map((l) => `<option value="${l}">${l.replace(/_/g, " ")}</option>`).join("");
-  $("sliders").innerHTML = SLIDERS.map(([f, label, min, max, step]) => `
-    <div class="row"><label for="g_${f}">${label}</label>
-      <input id="g_${f}" type="range" min="${min}" max="${max}" step="${step}"><output id="o_${f}"></output></div>`).join("");
-  const onChange = () => { SLIDERS.forEach(([f]) => ($("o_" + f).textContent = (+$("g_" + f).value).toFixed(2))); setMode("live"); queueLut(); };
-  $("g_base_look").onchange = onChange;
-  SLIDERS.forEach(([f]) => ($("g_" + f).oninput = onChange));
-}
-function fillGrade(look) {
-  $("g_base_look").value = look.base_look;
-  SLIDERS.forEach(([f]) => { $("g_" + f).value = look[f]; $("o_" + f).textContent = (+look[f]).toFixed(2); });
-}
-function readGrade() {
-  const g = { base_look: $("g_base_look").value };
-  SLIDERS.forEach(([f]) => (g[f] = +$("g_" + f).value));
-  return g;
+function buildPanels() {
+  $("looks").innerHTML = Object.entries(LOOKS).map(([k, [label]]) =>
+    `<button data-look="${k}" title="${label}"><div class="sw" style="background:${swatch(k)}"></div><span>${label}</span></button>`).join("");
+  $("looks").querySelectorAll("button").forEach((b) => (b.onclick = () => edit(() => (S.draft.look.base_look = b.dataset.look))));
+  $("sliders").innerHTML = SLIDERS.map(([f, label, min, max, step]) => `<div class="row"><label for="g_${f}">${label}</label>
+    <input id="g_${f}" type="range" min="${min}" max="${max}" step="${step}"><output id="o_${f}"></output></div>`).join("");
+  SLIDERS.forEach(([f]) => ($("g_" + f).oninput = (e) => edit(() => (S.draft.look[f] = +e.target.value), "look." + f)));
+  $("resetGrade").onclick = () => edit(() => (S.draft.look = { ...defaultLook(), base_look: S.draft.look.base_look }));
+  $("addBeat").onclick = addBeat;
+
+  $("aspects").innerHTML = Object.keys(ASPECTS).map((k) => {
+    const ar = ASPECTS[k] || 16 / 9, w = ar >= 1 ? 22 : 22 * ar, h = ar >= 1 ? 22 / ar : 22;
+    return `<button data-ar="${k}"><i style="width:${w}px;height:${h}px"></i>${k === "original" ? "Original" : k}</button>`;
+  }).join("");
+  $("aspects").querySelectorAll("button").forEach((b) => (b.onclick = () => edit(() => (S.draft.reframe.aspect = b.dataset.ar))));
+  const bind = (id, path, key, fmtv = (v) => v.toFixed(2)) => {
+    $(id).oninput = (e) => edit(() => { const [o, k] = path(); o[k] = +e.target.value; }, key);
+    bind.list.push([id, path, fmtv]);
+  };
+  bind.list = [];
+  bind("focus_x", () => [S.draft.reframe, "focus_x"], "fx");
+  bind("focus_y", () => [S.draft.reframe, "focus_y"], "fy");
+  bind("fade_in", () => [S.draft.transitions, "fade_in"], "fi", (v) => v.toFixed(1) + "s");
+  bind("fade_out", () => [S.draft.transitions, "fade_out"], "fo", (v) => v.toFixed(1) + "s");
+  bind("sr_min", () => [S.draft.silence_removal, "min_silence_sec"], "srm", (v) => v.toFixed(2) + "s");
+  S.binds = bind.list;
+
+  $("speedPresets").innerHTML = [0.5, 0.75, 1, 1.25, 1.5, 2].map((v) => `<button data-sp="${v}">${v}×</button>`).join("");
+  $("speedPresets").querySelectorAll("button").forEach((b) => (b.onclick = () => setSpeed(+b.dataset.sp)));
+  $("speed").oninput = (e) => setSpeed(+e.target.value, "speed");
+
+  $("a_mute").onchange = (e) => edit(() => (S.draft.audio.mute = e.target.checked));
+  $("a_norm").onchange = (e) => edit(() => (S.draft.audio.normalize = e.target.checked));
+  $("a_lufs").onchange = (e) => edit(() => (S.draft.audio.target_lufs = +e.target.value));
+  $("sr_on").onchange = (e) => {
+    edit(() => { S.draft.silence_removal.enabled = e.target.checked; S.clips = S.bounds.map(([s, en]) => ({ s, e: en })); S.cutsChanged = false; });
+    toast(e.target.checked ? "Pauses will be cut when you render." : "Pause removal off. Render to see the full takes.");
+  };
+
+  $("addText").onclick = $("tlText").onclick = addText;
+  const tx = (f, conv = (v) => v) => (e) => edit(() => { const t = S.draft.text_overlays[S.textSel]; if (t) t[f] = conv(e.target.value); }, "tx." + f + S.textSel);
+  $("tx_text").oninput = tx("text");
+  $("tx_start").onchange = tx("start", (v) => clamp(+v, 0, total() - 0.2));
+  $("tx_end").onchange = tx("end", (v) => clamp(+v, 0.2, total()));
+  $("tx_size").oninput = tx("size", Number);
+  $("tx_box").onchange = (e) => edit(() => (S.draft.text_overlays[S.textSel].box = e.target.checked));
+  $("tx_pos").querySelectorAll("button").forEach((b) => (b.onclick = () => edit(() => (S.draft.text_overlays[S.textSel].position = b.dataset.v))));
+  $("delText").onclick = () => { S.sel = { kind: "text", i: S.textSel }; deleteSelected(); };
 }
 
-// ------------------------------------------------------------ player + live WebGL grade
-const video = $("video"), canvas = $("canvas");
-let gl, prog, vidTex, lutTex, lutSize = 33, vignette = 0, hasLut = false;
+function setSpeed(v, key = "") {
+  const old = speed();
+  if (Math.abs(v - old) < 1e-6) return;
+  edit(() => {
+    S.draft.speed = v; // texts stay on the same moments of the footage
+    S.draft.text_overlays.forEach((t) => { t.start = +(t.start * old / v).toFixed(2); t.end = +(t.end * old / v).toFixed(2); });
+  }, key);
+  S.T = S.T * old / v;
+  seek(S.T);
+}
+function addText() {
+  if (!S.draft) return;
+  const T = total(), start = Math.min(S.T, Math.max(0, T - 1));
+  edit(() => {
+    S.draft.text_overlays.push({ text: "Your text", start: +start.toFixed(2), end: +Math.min(T, start + 3).toFixed(2), position: "center", size: 0.07, box: true });
+    S.textSel = S.draft.text_overlays.length - 1; S.sel = { kind: "text", i: S.textSel };
+  });
+  openTool("text");
+  $("tx_text").focus(); $("tx_text").select();
+}
+function addBeat() {
+  if (!S.draft) return;
+  const src = +draftToSrc(S.T).src.toFixed(2);
+  edit(() => {
+    const cs = S.draft.color_script;
+    if (!cs.length) cs.push({ start: 0, mood: "opening", look: clone(S.draft.look), transition_sec: 1.5 });
+    if (src > 0.3 && !cs.some((b) => Math.abs(b.start - src) < 0.3))
+      cs.push({ start: src, mood: "new mood", look: { ...clone(S.draft.look), base_look: "warm_film" }, transition_sec: 1.5 });
+    cs.sort((a, b) => a.start - b.start);
+  });
+}
 
-function setMode(mode) {
-  state.mode = mode;
-  $("modeVersion").classList.toggle("on", mode === "version");
-  $("modeLive").classList.toggle("on", mode === "live");
-  const pid = state.project.id;
-  if (mode === "version" && state.selected) {
-    canvas.hidden = true; video.hidden = false; $("liveControls").hidden = true;
-    const src = `/api/projects/${pid}/versions/${state.selected}/preview.mp4`;
-    if (!video.src.endsWith(src)) { video.src = src; }
-    $("playerLabel").textContent = `Rendered preview of v${state.selected}`;
-  } else {
-    state.mode = "live";
-    $("modeLive").classList.add("on"); $("modeVersion").classList.remove("on");
-    const src = `/api/projects/${pid}/source`;
-    if (!video.src.endsWith(src)) { video.src = src; }
-    video.hidden = true; $("liveControls").hidden = false;
-    $("playerLabel").textContent = "Original footage with the grade applied live (cuts and crop appear after saving)";
-    if (!initGL()) { canvas.hidden = true; video.hidden = false; $("playerLabel").textContent = "Live preview needs WebGL2"; return; }
-    canvas.hidden = false;
-    queueLut();
+function syncPanels() {
+  const d = S.draft, act = document.activeElement;
+  const setv = (id, v, out) => { if ($(id) !== act) $(id).value = v; if (out) $(out).textContent = typeof v === "number" ? v.toFixed(2) : v; };
+  document.querySelectorAll("#looks button").forEach((b) => b.classList.toggle("on", b.dataset.look === d.look.base_look));
+  SLIDERS.forEach(([f]) => setv("g_" + f, d.look[f], "o_" + f));
+  for (const [id, path, f] of S.binds) { const [o, k] = path(); if ($(id) !== act) $(id).value = o[k]; $(id + "_o").textContent = f(+o[k]); }
+  document.querySelectorAll("#aspects button").forEach((b) => b.classList.toggle("on", b.dataset.ar === d.reframe.aspect));
+  $("focus").hidden = d.reframe.aspect === "original";
+  setv("speed", d.speed); $("speed_o").textContent = d.speed.toFixed(2) + "×";
+  document.querySelectorAll("#speedPresets button").forEach((b) => b.classList.toggle("on", +b.dataset.sp === d.speed));
+  const kept = S.clips.reduce((a, c) => a + c.e - c.s, 0);
+  $("speedInfo").textContent = `Length: ${fmt(kept)} of footage plays in ${fmt(total())}.`;
+  $("a_mute").checked = d.audio.mute; $("a_norm").checked = d.audio.normalize; $("a_lufs").value = String(d.audio.target_lufs);
+  $("sr_on").checked = d.silence_removal.enabled;
+  // beats
+  const beats = [...d.color_script].map((b, i) => ({ b, i })).sort((x, y) => x.b.start - y.b.start);
+  $("beats").innerHTML = beats.length ? beats.map(({ b, i }) => `<div class="beat" data-i="${i}">
+      <input value="${esc(b.mood)}" data-f="mood" title="Mood">
+      <select data-f="look">${Object.entries(LOOKS).map(([k, [l]]) => `<option value="${k}" ${k === b.look.base_look ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <button data-f="del" title="Remove">✕</button>
+      <small>from ${tc(b.start)} of the footage · blend ${b.transition_sec}s</small></div>`).join("")
+    : `<p class="hint">One look for the whole video. Add a mood at the playhead to change the grade along the story.</p>`;
+  $("beats").querySelectorAll(".beat").forEach((el) => {
+    const i = +el.dataset.i;
+    el.querySelector("[data-f=mood]").onchange = (e) => edit(() => (S.draft.color_script[i].mood = e.target.value || "mood"));
+    el.querySelector("[data-f=look]").onchange = (e) => edit(() => (S.draft.color_script[i].look.base_look = e.target.value));
+    el.querySelector("[data-f=del]").onclick = () => edit(() => { S.draft.color_script.splice(i, 1); if (S.draft.color_script.length === 1) S.draft.color_script = []; });
+  });
+  // texts
+  $("textList").innerHTML = d.text_overlays.map((t, i) => `<div class="item ${S.textSel === i ? "on" : ""}" data-i="${i}">
+    <span>${esc(t.text)}</span><small>${tc(t.start)}–${tc(t.end)}</small></div>`).join("") || `<p class="hint">No text yet.</p>`;
+  $("textList").querySelectorAll(".item").forEach((el) => (el.onclick = () => { selectText(+el.dataset.i); seek(d.text_overlays[+el.dataset.i].start + 0.05); }));
+  const t = d.text_overlays[S.textSel];
+  $("textEdit").hidden = !t;
+  if (t) {
+    setv("tx_text", t.text); setv("tx_start", t.start); setv("tx_end", t.end); setv("tx_size", t.size, "tx_size_o"); $("tx_box").checked = t.box;
+    $("tx_pos").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === t.position));
   }
 }
 
+// ------------------------------------------------------------ preview: frame, text, WebGL grade
+function cropRect() {
+  const a = S.project.analysis, W = a.width, H = a.height, ar = ASPECTS[S.draft.reframe.aspect];
+  if (!ar) return { x: 0, y: 0, w: W, h: H, W, H };
+  let cw, ch;
+  if (W / H > ar) { cw = H * ar; ch = H; } else { cw = W; ch = W / ar; }
+  return { x: (W - cw) * S.draft.reframe.focus_x, y: (H - ch) * S.draft.reframe.focus_y, w: cw, h: ch, W, H };
+}
+function layoutFrame() {
+  if (!S.project?.analysis || !S.draft) return;
+  const scr = $("screen"), sw = scr.clientWidth - 24, sh = scr.clientHeight - 24;
+  let ar;
+  if (S.mode === "edit") { const c = cropRect(); ar = c.w / c.h; }
+  else ar = video.videoWidth ? video.videoWidth / video.videoHeight : 16 / 9;
+  let w = sw, h = w / ar;
+  if (h > sh) { h = sh; w = h * ar; }
+  $("frame").style.width = `${Math.floor(w)}px`; $("frame").style.height = `${Math.floor(h)}px`;
+}
+const POS = { top: "top:8%", center: "top:50%;transform:translate(-50%,-50%)", lower_third: "top:72%", bottom: "bottom:15%" };
+function renderTexts() {
+  if (!S.draft) return;
+  $("texts").innerHTML = S.draft.text_overlays.map((t, i) => `<div data-i="${i}" class="${t.box ? "box" : ""} ${S.textSel === i ? "sel" : ""}"
+    style="${POS[t.position] || POS.bottom};font-size:${t.size * 100}cqh">${esc(t.text)}</div>`).join("");
+  S.textEls = [...$("texts").children];
+}
+
+let gl, prog, vidTex, U = {};
+const luts = new Map(); // look JSON -> {tex, size, vig} (null while loading)
 function initGL() {
-  if (gl) return true;
-  gl = canvas.getContext("webgl2", { preserveDrawingBuffer: true });
+  if (gl !== undefined) return !!gl;
+  gl = canvas.getContext("webgl2") || null;
   if (!gl) return false;
   const vs = `#version 300 es
     in vec2 p; out vec2 uv;
     void main() { uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }`;
   const fs = `#version 300 es
     precision highp float; precision highp sampler3D;
-    uniform sampler2D vid; uniform sampler3D lut; uniform float n; uniform float vig; uniform bool useLut;
+    uniform sampler2D vid; uniform sampler3D lutA; uniform sampler3D lutB;
+    uniform float nA, nB, mixf, vig, fade, grain, seed; uniform bool useLut; uniform vec4 crop;
     in vec2 uv; out vec4 o;
+    float hash(vec2 q) { return fract(sin(dot(q, vec2(12.9898, 78.233))) * 43758.5453); }
     void main() {
-      vec3 c = texture(vid, uv).rgb;
+      vec3 c = texture(vid, crop.xy + uv * crop.zw).rgb;
       if (useLut) {
-        c = texture(lut, (c * (n - 1.0) + 0.5) / n).rgb;
+        vec3 a = texture(lutA, (c * (nA - 1.0) + 0.5) / nA).rgb;
+        vec3 b = texture(lutB, (c * (nB - 1.0) + 0.5) / nB).rgb;
+        c = mix(a, b, mixf);
         float d = distance(uv, vec2(0.5)) * 1.41421;
         c *= 1.0 - vig * 0.75 * smoothstep(0.35, 1.05, d);
+        c += (hash(uv * 977.0 + seed) - 0.5) * grain * 0.12;
       }
-      o = vec4(c, 1.0);
+      o = vec4(c * fade, 1.0);
     }`;
   const sh = (type, src) => {
     const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
@@ -292,83 +692,245 @@ function initGL() {
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
   const loc = gl.getAttribLocation(prog, "p"); gl.enableVertexAttribArray(loc);
   gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  for (const n of ["vid", "lutA", "lutB", "nA", "nB", "mixf", "vig", "fade", "grain", "seed", "useLut", "crop"]) U[n] = gl.getUniformLocation(prog, n);
   vidTex = gl.createTexture(); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, vidTex);
   for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
     [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
-  lutTex = gl.createTexture(); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_3D, lutTex);
-  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
-    [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE]])
-    gl.texParameteri(gl.TEXTURE_3D, k, v);
-  gl.uniform1i(gl.getUniformLocation(prog, "vid"), 0);
-  gl.uniform1i(gl.getUniformLocation(prog, "lut"), 1);
-  requestAnimationFrame(draw);
+  gl.uniform1i(U.vid, 0); gl.uniform1i(U.lutA, 1); gl.uniform1i(U.lutB, 2);
   return true;
 }
-
-function draw() {
-  if (state.mode === "live" && video.readyState >= 2 && video.videoWidth) {
-    if (canvas.width !== video.videoWidth) { canvas.width = video.videoWidth; canvas.height = video.videoHeight; }
-    gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, video);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.uniform1f(gl.getUniformLocation(prog, "n"), lutSize);
-    gl.uniform1f(gl.getUniformLocation(prog, "vig"), vignette);
-    gl.uniform1i(gl.getUniformLocation(prog, "useLut"), hasLut && !$("compare").checked);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    if (video.duration) $("seekLive").value = Math.round((video.currentTime / video.duration) * 1000);
+function ensureLuts() {
+  if (!S.draft || !gl) return;
+  for (const look of [S.draft.look, ...S.draft.color_script.map((b) => b.look)]) {
+    const key = JSON.stringify(look);
+    if (!luts.has(key)) { luts.set(key, null); fetchLut(key, look); }
   }
-  requestAnimationFrame(draw);
 }
-
-let lutTimer, lutSeq = 0;
-function queueLut() { clearTimeout(lutTimer); lutTimer = setTimeout(fetchLut, 40); }
-async function fetchLut() {
-  if (!gl || !state.project) return;
-  const seq = ++lutSeq;
-  const look = state.plan ? { ...state.plan.look, ...readGrade() } : readGrade();
+async function fetchLut(key, look) {
   try {
     const res = await api("/api/lut", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ look, project: state.project.id, size: 33 }) });
-    const buf = new Uint8Array(await res.arrayBuffer());
-    if (seq !== lutSeq) return; // a newer slider value is on its way
-    lutSize = +res.headers.get("X-Lut-Size"); vignette = +res.headers.get("X-Vignette");
-    gl.activeTexture(gl.TEXTURE1);
+      body: JSON.stringify({ look, project: S.project.id, size: 33 }) });
+    const buf = new Uint8Array(await res.arrayBuffer()), n = +res.headers.get("X-Lut-Size");
+    const tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_3D, tex);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE],
+      [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_3D, k, v);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB8, lutSize, lutSize, lutSize, 0, gl.RGB, gl.UNSIGNED_BYTE, buf);
-    hasLut = true;
-  } catch (e) { console.warn("LUT", e); }
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB8, n, n, n, 0, gl.RGB, gl.UNSIGNED_BYTE, buf);
+    luts.set(key, { tex, size: n, vig: +res.headers.get("X-Vignette") });
+    while (luts.size > 40) { const [k0, v0] = luts.entries().next().value; if (v0) gl.deleteTexture(v0.tex); luts.delete(k0); }
+  } catch (e) { luts.delete(key); console.warn("LUT", e); }
+}
+let lastMain = null;
+const lutFor = (look) => luts.get(JSON.stringify(look)) || null;
+// Color-script beats in draft time, matching the renderer (blend centred on the beat).
+function beatsOut() {
+  const T = total(), bs = [...S.draft.color_script].sort((a, b) => a.start - b.start), out = [];
+  bs.forEach((b, i) => {
+    const t = i ? srcToDraft(b.start) : 0;
+    if (i && t >= T - 0.05) return;
+    const ramp = i ? Math.min(Math.max(b.transition_sec, 0), Math.max(T - t, 0.04)) : 0;
+    out.push({ t, start: i ? Math.max(0, t - ramp / 2) : 0, ramp, look: b.look, mood: b.mood });
+  });
+  return out;
+}
+function drawGL() {
+  if (!gl || video.readyState < 2 || !video.videoWidth) return;
+  const c = cropRect(), cw = Math.round(video.videoWidth * c.w / c.W), ch = Math.round(video.videoHeight * c.h / c.H);
+  if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+  gl.viewport(0, 0, cw, ch);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, vidTex);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, video);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.uniform4f(U.crop, c.x / c.W, 1 - (c.y + c.h) / c.H, c.w / c.W, c.h / c.H);
+  // pick the LUT(s): main look, or the two beats being blended
+  const main = lutFor(S.draft.look) || lastMain;
+  if (lutFor(S.draft.look)) lastMain = main;
+  let A = main, B = main, mixf = 0;
+  const beats = beatsOut();
+  if (beats.length) {
+    let k = 0;
+    beats.forEach((b, i) => { if (b.start <= S.T) k = i; });
+    const cur = beats[k], prev = beats[Math.max(0, k - 1)];
+    mixf = cur.ramp ? clamp((S.T - cur.start) / cur.ramp, 0, 1) : 1;
+    A = lutFor(prev.look) || main; B = lutFor(cur.look) || main;
+  }
+  const useLut = !!(A && B) && !S.compare;
+  if (useLut) {
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_3D, A.tex);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_3D, B.tex);
+    gl.uniform1f(U.nA, A.size); gl.uniform1f(U.nB, B.size);
+  }
+  gl.uniform1i(U.useLut, useLut);
+  gl.uniform1f(U.mixf, mixf);
+  gl.uniform1f(U.vig, main?.vig || 0);
+  gl.uniform1f(U.grain, S.draft.look.grain * S.draft.look.intensity);
+  gl.uniform1f(U.seed, video.paused ? 1 : performance.now() % 1000);
+  const tr = S.draft.transitions, T = total();
+  let f = 1;
+  if (tr.fade_in > 0) f = Math.min(f, S.T / tr.fade_in);
+  if (tr.fade_out > 0) f = Math.min(f, (T - S.T) / tr.fade_out);
+  gl.uniform1f(U.fade, clamp(f, 0, 1));
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+
+function setMode(mode, force = false) {
+  if (mode === "final" && !S.selected) return toast("Render a version first.");
+  if (mode === S.mode && !force) return;
+  S.mode = mode; S.playing = false; video.pause(); $("play").textContent = "▶";
+  document.querySelectorAll("#viewSeg button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
+  const src = mode === "edit" ? S.proxySrc : `${vbase(S.selected)}/preview.mp4`;
+  if (video.getAttribute("src") !== src) video.src = src;
+  const live = mode === "edit" && initGL();
+  canvas.hidden = !live; video.hidden = live; $("texts").hidden = mode !== "edit";
+  $("compare").hidden = mode !== "edit";
+  video.addEventListener("loadeddata", () => { seek(Math.min(S.T, mode === "edit" ? total() : video.duration)); layoutFrame(); }, { once: true });
+  refresh();
+}
+
+// ------------------------------------------------------------ playback loop
+function togglePlay() {
+  if (!S.draft) return;
+  if (video.paused) {
+    if (S.mode === "edit" && S.T >= total() - 0.05) seek(0);
+    video.play(); S.playing = true; $("play").textContent = "❚❚";
+  } else { video.pause(); S.playing = false; $("play").textContent = "▶"; }
+}
+function tick() {
+  requestAnimationFrame(tick);
+  if (!S.draft || !S.project) return;
+  if (S.mode === "edit") {
+    if (!video.seeking) {
+      const loc = locateProxy(video.currentTime);
+      if (!video.paused) {
+        if (loc.end) { video.pause(); S.playing = false; $("play").textContent = "▶"; S.T = total(); }
+        else if (loc.jump != null) { video.currentTime = loc.jump; S.T = loc.T; }   // skip cut material
+        else S.T = loc.T;
+      } else if (!S.scrubbing && loc.jump == null && !loc.end) S.T = Math.abs(loc.T - S.T) < 0.08 ? S.T : loc.T;
+    }
+    drawGL();
+    if (S.textEls) S.draft.text_overlays.forEach((t, i) => { const el = S.textEls[i]; if (el) el.hidden = !(S.T >= t.start && S.T < t.end); });
+  } else if (!video.seeking) {
+    S.T = video.currentTime;
+    if (video.ended) { S.playing = false; $("play").textContent = "▶"; }
+  }
+  showTime();
+}
+
+// ------------------------------------------------------------ export
+function openExport() {
+  if (!S.project) return;
+  const v = S.versions.find((x) => x.n === S.selected), dirty = isDirty();
+  let body = "";
+  if (!v) body = `<p>Nothing rendered yet. ${dirty ? "Render your timeline edit first." : "Use AI edit or make changes on the timeline, then render."}</p>`;
+  else {
+    const pv = v.preview || {};
+    body = `<div class="kv"><span>Version</span><span>v${v.n} · ${esc(v.title)}</span>
+      <span>Length</span><span>${pv.output_sec != null ? fmt(pv.output_sec) : "?"}</span>
+      <span>Quality</span><span>Full resolution, H.264 MP4</span></div>`;
+    if (dirty) body += `<div class="note">You have unsaved changes. Export renders them first as a new version.</div>`;
+    if (v.files["export.mp4"] && !dirty) body += `<div class="downloads">
+      <a class="btn primary" href="${vbase(v.n)}/export.mp4" download>⬇ Video</a>
+      <a class="btn" href="${vbase(v.n)}/grade.cube" download>⬇ LUT (.cube)</a>
+      <a class="btn" href="${vbase(v.n)}/plan.json" download>⬇ Edit plan</a></div>`;
+  }
+  $("exportBody").innerHTML = body;
+  $("exportGo").hidden = !v && !dirty;
+  $("exportGo").textContent = v?.files["export.mp4"] && !dirty ? "Export again" : dirty ? "Render & export" : "Export full quality";
+  $("exportModal").hidden = false;
+}
+async function doExport() {
+  let n = S.selected;
+  if (isDirty()) { n = await renderChanges(); if (!n) return; }
+  $("exportGo").disabled = true;
+  try {
+    const { job } = await json(`${vbase(n)}/export`, {});
+    await waitJob(job, "Exporting full quality");
+    await openProject(S.project.id, n);
+    openExport();
+    toast("Export ready.");
+  } catch (e) { toast(e.message, true); } finally { $("exportGo").disabled = S.busy > 0; }
+}
+
+async function feedback(verdict) {
+  try {
+    await json(`${vbase(S.selected)}/feedback`, { verdict });
+    S.versions.find((x) => x.n === S.selected).feedback = verdict; renderVersions();
+    toast(verdict === "accepted" ? "Thanks! Marked as a good edit." : "Noted. Marked as a bad edit.");
+  } catch (e) { toast(e.message, true); }
+}
+async function savePreset() {
+  const name = prompt("Preset name (e.g. My Brand Look):");
+  if (!name) return;
+  try { await json(`${vbase(S.selected)}/preset`, { name }); toast(`Preset "${name}" saved. Mention it in a prompt to reuse it.`); }
+  catch (e) { toast(e.message, true); }
 }
 
 // ------------------------------------------------------------ wiring
 async function init() {
-  buildGradePanel();
+  buildPanels();
   const planners = await json("/api/planners");
   $("planner").innerHTML = planners.map((p) => `<option value="${p.spec}">${esc(p.label)}</option>`).join("");
   $("suggest").innerHTML = SUGGESTIONS.map((s) => `<button>${esc(s)}</button>`).join("");
   $("suggest").querySelectorAll("button").forEach((b) => (b.onclick = () => { $("prompt").value = b.textContent; $("prompt").focus(); }));
-  $("fileInput").onchange = (e) => upload(e.target.files[0]);
-  const drop = $("drop");
-  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
-  drop.ondragleave = () => drop.classList.remove("over");
-  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); upload(e.dataTransfer.files[0]); };
+  for (const id of ["fileInput", "fileInput2", "fileInput3"]) $(id).onchange = (e) => { upload(e.target.files[0]); e.target.value = ""; };
+  for (const id of ["drop", "drop2"]) {
+    const d = $(id);
+    d.ondragover = (e) => { e.preventDefault(); d.classList.add("over"); };
+    d.ondragleave = () => d.classList.remove("over");
+    d.ondrop = (e) => { e.preventDefault(); d.classList.remove("over"); upload(e.dataTransfer.files[0]); };
+  }
+  document.querySelectorAll("#rail button").forEach((b) => (b.onclick = () => openTool(b.dataset.tool)));
+  document.querySelectorAll("#viewSeg button").forEach((b) => (b.onclick = () => setMode(b.dataset.mode)));
+  $("projBtn").onclick = (e) => { e.stopPropagation(); $("projMenu").hidden = !$("projMenu").hidden; };
+  document.addEventListener("click", (e) => { if (!e.target.closest(".proj")) $("projMenu").hidden = true; });
+  $("verSel").onchange = (e) => { if (confirmDiscard()) loadVersion(+e.target.value); else e.target.value = S.selected; };
   $("send").onclick = sendEdit;
   $("prompt").onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) sendEdit(); };
-  $("saveVersion").onclick = saveVersion; $("export").onclick = exportVersion;
-  $("up").onclick = () => feedback("accepted"); $("down").onclick = () => feedback("rejected");
-  $("preset").onclick = savePreset;
-  $("modeVersion").onclick = () => setMode("version"); $("modeLive").onclick = () => setMode("live");
-  $("playLive").onclick = () => { if (video.paused) { video.play(); $("playLive").textContent = "❚❚ Pause"; } else { video.pause(); $("playLive").textContent = "▶ Play"; } };
-  $("seekLive").oninput = (e) => { if (video.duration) video.currentTime = (e.target.value / 1000) * video.duration; };
-  document.querySelectorAll(".tabs button").forEach((b) => (b.onclick = () => {
-    document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
-    $("tab-grade").hidden = b.dataset.tab !== "grade"; $("tab-plan").hidden = b.dataset.tab !== "plan";
-    if (b.dataset.tab === "plan" && state.plan) {
-      const p = structuredClone(state.plan); p.look = { ...p.look, ...readGrade() };
-      $("planJson").value = JSON.stringify(p, null, 2);
-    }
-  }));
-  await loadProjects();
+  $("renderBtn").onclick = renderChanges;
+  $("discard").onclick = () => { if (confirm("Discard unsaved changes?")) loadVersion(S.selected); };
+  $("undo").onclick = undo; $("redo").onclick = redo;
+  $("exportBtn").onclick = openExport; $("exportClose").onclick = () => ($("exportModal").hidden = true); $("exportGo").onclick = doExport;
+  $("exportModal").onclick = (e) => { if (e.target.id === "exportModal") $("exportModal").hidden = true; };
+  $("up").onclick = () => feedback("accepted"); $("down").onclick = () => feedback("rejected"); $("preset").onclick = savePreset;
+  $("applyJson").onclick = () => {
+    try { const p = normalize(JSON.parse($("planJson").value)); edit(() => (S.draft = p)); toast("Applied. Cuts in the JSON take effect when you render."); }
+    catch (e) { toast("Plan JSON is not valid: " + e.message, true); }
+  };
+  $("play").onclick = togglePlay;
+  $("toStart").onclick = () => seek(0);
+  $("stepBack").onclick = () => seek(S.T - 1 / 30); $("stepFwd").onclick = () => seek(S.T + 1 / 30);
+  const cmp = $("compare");
+  cmp.onpointerdown = () => (S.compare = true); cmp.onpointerup = cmp.onpointerleave = () => (S.compare = false);
+  $("splitBtn").onclick = split; $("delBtn").onclick = deleteSelected;
+  $("zoom").oninput = (e) => setZoom(+e.target.value);
+  $("zoomIn").onclick = () => { $("zoom").value = Math.min(100, +$("zoom").value + 15); setZoom(+$("zoom").value); };
+  $("zoomOut").onclick = () => { $("zoom").value = Math.max(0, +$("zoom").value - 15); setZoom(+$("zoom").value); };
+  $("zoomFit").onclick = zoomFit;
+  $("tlInner").addEventListener("pointerdown", onTimelineDown);
+  window.addEventListener("resize", () => { layoutFrame(); if (+$("zoom").value === 0) zoomFit(); else renderTimeline(); });
+  window.addEventListener("beforeunload", (e) => { if (isDirty()) e.preventDefault(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.target.closest("input, textarea, select") && e.key !== "Escape") return;
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+    if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); redo(); return; }
+    if (mod) return;
+    const k = e.key;
+    if (k === " ") { e.preventDefault(); togglePlay(); }
+    else if (k === "s" || k === "S") split();
+    else if (k === "t" || k === "T") addText();
+    else if (k === "Delete" || k === "Backspace") { e.preventDefault(); deleteSelected(); }
+    else if (k === "ArrowLeft") seek(S.T - (e.shiftKey ? 1 : 1 / 30));
+    else if (k === "ArrowRight") seek(S.T + (e.shiftKey ? 1 : 1 / 30));
+    else if (k === "Home") seek(0);
+    else if (k === "End") seek(total());
+    else if (k === "Escape") { $("exportModal").hidden = true; selectClip(null); }
+  });
+  renderTimeline();
+  requestAnimationFrame(tick);
+  const list = await loadProjects();
+  if (list.length) await openProject(list[0].id); else openTool("media");
 }
 init().catch((e) => toast(e.message, true));
