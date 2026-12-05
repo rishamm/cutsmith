@@ -1,0 +1,680 @@
+{
+ "footage": {
+  "talking_head": {
+   "file": "talking_head.mp4",
+   "duration": 180.0,
+   "width": 1920,
+   "height": 1080,
+   "fps": 30.0,
+   "has_audio": true,
+   "scenes": [],
+   "color": {
+    "r": 0.34,
+    "g": 0.29,
+    "b": 0.25,
+    "luma": 0.3,
+    "saturation": 0.22
+   },
+   "silences": [
+    [
+     4.1,
+     5.3
+    ],
+    [
+     18.0,
+     19.6
+    ],
+    [
+     33.2,
+     34.0
+    ],
+    [
+     61.5,
+     63.9
+    ],
+    [
+     90.0,
+     91.1
+    ],
+    [
+     120.4,
+     122.8
+    ],
+    [
+     150.2,
+     151.0
+    ]
+   ],
+   "silence_total_sec": 9.6,
+   "loudness_lufs": -24.1
+  },
+  "travel": {
+   "file": "travel_montage.mp4",
+   "duration": 90.0,
+   "width": 3840,
+   "height": 2160,
+   "fps": 24.0,
+   "has_audio": true,
+   "scenes": [
+    3.2,
+    6.9,
+    10.1,
+    14.8,
+    19.0,
+    23.5,
+    27.7,
+    31.2,
+    36.0,
+    40.4,
+    44.1,
+    49.8,
+    55.0,
+    60.3,
+    66.6,
+    71.2,
+    77.8,
+    83.5
+   ],
+   "color": {
+    "r": 0.47,
+    "g": 0.5,
+    "b": 0.53,
+    "luma": 0.5,
+    "saturation": 0.48
+   },
+   "silences": [],
+   "silence_total_sec": 0.0,
+   "loudness_lufs": -15.2
+  },
+  "podcast": {
+   "file": "podcast_ep12.mp4",
+   "duration": 2400.0,
+   "width": 1920,
+   "height": 1080,
+   "fps": 30.0,
+   "has_audio": true,
+   "scenes": [
+    312.0,
+    950.5,
+    1777.0
+   ],
+   "color": {
+    "r": 0.45,
+    "g": 0.44,
+    "b": 0.43,
+    "luma": 0.45,
+    "saturation": 0.18
+   },
+   "silences": [
+    [
+     120.0,
+     121.4
+    ],
+    [
+     600.2,
+     602.0
+    ],
+    [
+     1500.0,
+     1503.5
+    ]
+   ],
+   "silence_total_sec": 6.7,
+   "loudness_lufs": -21.0
+  },
+  "product_vertical": {
+   "file": "product_demo.mp4",
+   "duration": 45.0,
+   "width": 1080,
+   "height": 1920,
+   "fps": 30.0,
+   "has_audio": true,
+   "scenes": [
+    5.0,
+    11.2,
+    17.9,
+    24.0,
+    30.5,
+    38.1
+   ],
+   "color": {
+    "r": 0.55,
+    "g": 0.55,
+    "b": 0.56,
+    "luma": 0.56,
+    "saturation": 0.3
+   },
+   "silences": [
+    [
+     0.0,
+     1.2
+    ]
+   ],
+   "silence_total_sec": 1.2,
+   "loudness_lufs": -18.5
+  }
+ },
+ "cases": [
+  {
+   "id": "tiktok-basic",
+   "footage": "talking_head",
+   "prompt": "Turn this into a TikTok",
+   "checks": [
+    [
+     "reframe.aspect",
+     "eq",
+     "9:16"
+    ],
+    [
+     "planned_output_sec",
+     "lte",
+     60.5
+    ],
+    [
+     "audio.normalize",
+     "eq",
+     true
+    ]
+   ]
+  },
+  {
+   "id": "dead-air",
+   "footage": "talking_head",
+   "prompt": "Cut out all the dead air",
+   "checks": [
+    [
+     "silence_removal.enabled",
+     "eq",
+     true
+    ]
+   ]
+  },
+  {
+   "id": "black-white",
+   "footage": "talking_head",
+   "prompt": "Make it black and white",
+   "checks": [
+    [
+     "resolved_look.saturation",
+     "lte",
+     0.1
+    ]
+   ]
+  },
+  {
+   "id": "warm",
+   "footage": "travel",
+   "prompt": "Give it a warm, cozy feel",
+   "checks": [
+    [
+     "resolved_look.temperature",
+     "gte",
+     0.15
+    ]
+   ]
+  },
+  {
+   "id": "cool-scifi",
+   "footage": "travel",
+   "prompt": "Cool blue sci-fi look",
+   "checks": [
+    [
+     "resolved_look.temperature",
+     "lte",
+     -0.15
+    ]
+   ]
+  },
+  {
+   "id": "segment",
+   "footage": "talking_head",
+   "prompt": "Keep only from 10 to 40 seconds",
+   "checks": [
+    [
+     "keep_segments.0.start",
+     "approx",
+     10
+    ],
+    [
+     "keep_segments.-1.end",
+     "approx",
+     40
+    ]
+   ]
+  },
+  {
+   "id": "speed-up",
+   "footage": "talking_head",
+   "prompt": "Speed it up 1.5x",
+   "checks": [
+    [
+     "speed",
+     "approx",
+     1.5
+    ]
+   ]
+  },
+  {
+   "id": "slow-mo",
+   "footage": "travel",
+   "prompt": "Make it slow motion",
+   "checks": [
+    [
+     "speed",
+     "lte",
+     0.8
+    ]
+   ]
+  },
+  {
+   "id": "square",
+   "footage": "travel",
+   "prompt": "Square version for my Instagram feed grid, 1:1",
+   "checks": [
+    [
+     "reframe.aspect",
+     "eq",
+     "1:1"
+    ]
+   ]
+  },
+  {
+   "id": "title",
+   "footage": "product_vertical",
+   "prompt": "Add the title 'Big Launch' at the start",
+   "checks": [
+    [
+     "text_overlays.0.text",
+     "icontains",
+     "big launch"
+    ],
+    [
+     "text_overlays.0.start",
+     "lte",
+     2
+    ]
+   ]
+  },
+  {
+   "id": "fades",
+   "footage": "travel",
+   "prompt": "Fade in from black and fade out at the end",
+   "checks": [
+    [
+     "transitions.fade_in",
+     "gte",
+     0.2
+    ],
+    [
+     "transitions.fade_out",
+     "gte",
+     0.2
+    ]
+   ]
+  },
+  {
+   "id": "podcast-audio",
+   "footage": "podcast",
+   "prompt": "Clean podcast edit, tighten pauses, normalize audio for podcast platforms",
+   "checks": [
+    [
+     "audio.normalize",
+     "eq",
+     true
+    ],
+    [
+     "audio.target_lufs",
+     "between",
+     [
+      -19,
+      -14
+     ]
+    ],
+    [
+     "silence_removal.enabled",
+     "eq",
+     true
+    ]
+   ]
+  },
+  {
+   "id": "story-arc",
+   "footage": "talking_head",
+   "prompt": "Tell it as a story with the color",
+   "checks": [
+    [
+     "n_color_beats",
+     "gte",
+     2
+    ]
+   ]
+  },
+  {
+   "id": "cold-to-warm",
+   "footage": "travel",
+   "prompt": "The grade should go from cold to warm over the video",
+   "checks": [
+    [
+     "n_color_beats",
+     "gte",
+     2
+    ],
+    [
+     "first_beat_temperature",
+     "lt",
+     0
+    ],
+    [
+     "last_beat_temperature",
+     "gt",
+     0
+    ]
+   ]
+  },
+  {
+   "id": "three-versions",
+   "footage": "travel",
+   "prompt": "Give me three different cinematic directions",
+   "variants": 3,
+   "checks": [
+    [
+     "n_plans",
+     "eq",
+     3
+    ],
+    [
+     "distinct_looks",
+     "gte",
+     3
+    ]
+   ]
+  },
+  {
+   "id": "too-dark",
+   "footage": "talking_head",
+   "prompt": "It's too dark, fix the exposure",
+   "checks": [
+    [
+     "any",
+     [
+      [
+       "resolved_look.exposure",
+       "gte",
+       0.2
+      ],
+      [
+       "look.auto_balance",
+       "eq",
+       true
+      ]
+     ]
+    ]
+   ]
+  },
+  {
+   "id": "keep-colors",
+   "footage": "product_vertical",
+   "prompt": "Trim the silent start but don't touch the colors",
+   "checks": [
+    [
+     "look.base_look",
+     "in",
+     [
+      "none",
+      "natural"
+     ]
+    ],
+    [
+     "resolved_look.saturation",
+     "between",
+     [
+      0.9,
+      1.1
+     ]
+    ]
+   ]
+  },
+  {
+   "id": "vintage-grain",
+   "footage": "travel",
+   "prompt": "80s vintage vibe with film grain",
+   "checks": [
+    [
+     "resolved_look.grain",
+     "gte",
+     0.2
+    ],
+    [
+     "resolved_look.fade",
+     "gte",
+     0.05
+    ]
+   ]
+  },
+  {
+   "id": "highlight-30s",
+   "footage": "travel",
+   "prompt": "Make a 30 second highlight reel",
+   "checks": [
+    [
+     "planned_output_sec",
+     "lte",
+     31
+    ]
+   ]
+  },
+  {
+   "id": "already-vertical",
+   "footage": "product_vertical",
+   "prompt": "Make it ready for TikTok",
+   "checks": [
+    [
+     "reframe.aspect",
+     "in",
+     [
+      "9:16",
+      "original"
+     ]
+    ],
+    [
+     "planned_output_sec",
+     "lte",
+     60.5
+    ]
+   ]
+  },
+  {
+   "id": "subtle",
+   "footage": "talking_head",
+   "prompt": "Just a subtle cinematic grade",
+   "checks": [
+    [
+     "resolved_look.intensity",
+     "lte",
+     0.75
+    ]
+   ]
+  },
+  {
+   "id": "no-crop",
+   "footage": "talking_head",
+   "prompt": "Remove pauses but keep it natural, no cropping",
+   "checks": [
+    [
+     "silence_removal.enabled",
+     "eq",
+     true
+    ],
+    [
+     "reframe.aspect",
+     "eq",
+     "original"
+    ]
+   ]
+  },
+  {
+   "id": "thriller",
+   "footage": "travel",
+   "prompt": "Dark moody thriller look with a vignette",
+   "checks": [
+    [
+     "resolved_look.vignette",
+     "gte",
+     0.2
+    ],
+    [
+     "resolved_look.saturation",
+     "lte",
+     1.0
+    ]
+   ]
+  },
+  {
+   "id": "out-of-range",
+   "footage": "travel",
+   "prompt": "Keep from 500 to 900 seconds",
+   "checks": [
+    [
+     "valid",
+     "eq",
+     true
+    ]
+   ]
+  },
+  {
+   "id": "para-cheer-up",
+   "footage": "talking_head",
+   "tags": [
+    "paraphrase"
+   ],
+   "prompt": "Our CEO's update looks gloomy, can you cheer it up a bit?",
+   "checks": [
+    [
+     "resolved_look.temperature",
+     "gte",
+     0.05
+    ],
+    [
+     "any",
+     [
+      [
+       "resolved_look.exposure",
+       "gte",
+       0.1
+      ],
+      [
+       "look.auto_balance",
+       "eq",
+       true
+      ]
+     ]
+    ]
+   ]
+  },
+  {
+   "id": "para-memory",
+   "footage": "travel",
+   "tags": [
+    "paraphrase"
+   ],
+   "prompt": "Make this feel like a faded memory of last summer",
+   "checks": [
+    [
+     "resolved_look.fade",
+     "gte",
+     0.05
+    ],
+    [
+     "resolved_look.saturation",
+     "lte",
+     0.95
+    ]
+   ]
+  },
+  {
+   "id": "para-linkedin",
+   "footage": "talking_head",
+   "tags": [
+    "paraphrase"
+   ],
+   "prompt": "Prep this for LinkedIn, people scroll fast and watch on mute",
+   "checks": [
+    [
+     "planned_output_sec",
+     "lte",
+     90
+    ],
+    [
+     "silence_removal.enabled",
+     "eq",
+     true
+    ]
+   ]
+  },
+  {
+   "id": "para-half-minute",
+   "footage": "product_vertical",
+   "tags": [
+    "paraphrase"
+   ],
+   "prompt": "I only have half a minute of ad time",
+   "checks": [
+    [
+     "planned_output_sec",
+     "lte",
+     30.5
+    ]
+   ]
+  },
+  {
+   "id": "para-energy",
+   "footage": "travel",
+   "tags": [
+    "paraphrase"
+   ],
+   "prompt": "This drags. Give it way more energy",
+   "checks": [
+    [
+     "any",
+     [
+      [
+       "speed",
+       "gte",
+       1.1
+      ],
+      [
+       "planned_output_sec",
+       "lte",
+       60
+      ]
+     ]
+    ],
+    [
+     "resolved_look.contrast",
+     "gte",
+     1.05
+    ]
+   ]
+  },
+  {
+   "id": "para-documentary",
+   "footage": "podcast",
+   "tags": [
+    "paraphrase"
+   ],
+   "prompt": "Grade it like a serious investigative documentary",
+   "checks": [
+    [
+     "resolved_look.saturation",
+     "lte",
+     0.9
+    ],
+    [
+     "resolved_look.contrast",
+     "gte",
+     1.05
+    ]
+   ]
+  }
+ ]
+}

@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+# rendered media and local logs/presets
+demo/*.mp4
+demo/*.cube
+demo/*.plan.json
+demo/*.jsonl
+demo/.home/
+demo/plugins/
+*.mp4
+*.mov
+train.jsonl

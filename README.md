@@ -1,0 +1,133 @@
+# Cutsmith (prototype)
+
+Prompt-driven video editing: describe the edit, get a cut, reframed, color-graded video.
+It edits existing footage only (no generation). The R&D report is in [`docs/RESEARCH.md`](docs/RESEARCH.md).
+
+```
+brief + footage ──▶ analyze ──▶ planner (Claude or offline rules) ──▶ EditPlan JSON ──▶ ffmpeg render
+                    silences      "senior editor & colorist"           (diffable,        + .cube LUT
+                    scenes                                              reusable)
+                    exposure/cast
+                    loudness
+```
+
+## Setup
+Requires Python 3.10+ and ffmpeg.
+
+```bash
+pip install -r requirements.txt
+```
+
+To use the Claude planner, authenticate. Without credentials it falls back to the offline keyword planner.
+
+```bash
+ant auth login   # or set ANTHROPIC_API_KEY
+```
+
+## Use
+
+```bash
+python -m cutsmith edit input.mp4 "Turn this into a TikTok, cut the pauses, moody look with grain, title 'Day 1', fade in and out" -o out.mp4
+```
+
+```bash
+python -m cutsmith edit input.mp4 "make it cinematic" -o cine.mp4 --variants 3
+```
+
+```bash
+python -m cutsmith preset save "My Brand Look" out.plan.json
+```
+
+```bash
+python -m cutsmith edit other.mp4 "use my brand look preset" -o other_out.mp4
+```
+
+```bash
+python -m cutsmith lut out.plan.json my_look.cube
+```
+
+Each edit writes `out.mp4`, `out.plan.json` (edit it and re-render with `python -m cutsmith render input.mp4 out.plan.json -o v2.mp4`) and `out.cube` (the grade, usable in Premiere, Resolve, Final Cut or OBS).
+
+### Color script (story-driven grading)
+The grade can change along the story, the way films do: cold for the struggle, warm for the payoff.
+Ask for it in the brief ("tell it as a story", "go from cold to warm", "from sad to hopeful to joyful"),
+or Claude adds one when the footage tells a story. Each beat is its own LUT, and the renderer crossfades
+between them, centred on the beat (times are mapped through any cuts and speed changes).
+
+```bash
+python -m cutsmith edit input.mp4 "Tell it as a story: go from cold to warm, tighten the pauses" -o story.mp4
+```
+
+Flags: `--offline` forces the rule planner; `--preview` renders a fast 540p version.
+
+## Bring your own model or agent
+Any planner can write the edit plan; Cutsmith analyzes, validates and renders. Pick one with
+`--planner` or `CUTSMITH_PLANNER` (`python -m cutsmith planners` lists them):
+
+| Spec | What | Cost |
+|---|---|---|
+| `auto` (default) | Claude if signed in, else rules | — |
+| `rules` | Built-in keyword planner | Free |
+| `claude[:MODEL]` | Claude API, e.g. `claude:claude-sonnet-5-5` | Paid per token |
+| `ollama:MODEL[@HOST]` | Local open model via [Ollama](https://ollama.com), schema-constrained | Free (your hardware) |
+| `file.py:Class` / `module:Class` | Your own Python planner (`examples/my_planner.py`) | Yours |
+| `cmd:COMMAND` | Any language: JSON in on stdin, plans out on stdout (`examples/agent.js`) | Yours |
+| `http(s)://URL` | A hosted agent; JSON POST (`examples/http_planner_server.py`); Bearer token from `CUTSMITH_PLANNER_TOKEN` | Yours |
+| `route:SIMPLE\|CREATIVE` | Cheap planner for simple briefs, strong one for creative briefs, e.g. `route:ollama:qwen3:14b\|claude` | Mixed |
+
+`python -m cutsmith schema` prints the protocol and `python -m cutsmith schema plan` prints the plan JSON schema for your agent.
+Every plan passes through a checker (`cutsmith/validate.py`) that repairs common mistakes (times past the end,
+reversed ranges, out-of-range values) and reports each fix.
+
+```bash
+python -m cutsmith edit input.mp4 "warm, vertical" --planner ollama:qwen3:14b
+```
+
+## Data flywheel
+Each edit is logged locally to `~/.cutsmith/logs/` (prompt, footage analysis, planner, plans, checker fixes,
+timings, tokens and cost). Turn off with `CUTSMITH_NO_LOG=1`. Rate edits, then export training data:
+
+```bash
+python -m cutsmith feedback accept
+```
+
+```bash
+python -m cutsmith feedback edited --plan my_fixed.plan.json
+```
+
+```bash
+python -m cutsmith dataset -o train.jsonl
+```
+
+Each example pairs brief + footage with the plan the user kept, plus which fields they changed;
+rejected plans become negative examples for ranking or preference training.
+
+## Evals
+`evals/cases.json` holds 30 briefs across 4 footage profiles, with checks on the resulting plan
+(6 are everyday phrasings with no obvious keywords). Score and compare planners before changing models or prompts:
+
+```bash
+python -m cutsmith eval --planner rules --planner claude:claude-sonnet-5-5 --save results.json
+```
+
+Current baseline: `rules` passes 73% of cases and 0% of the everyday-phrasing cases. Add real user briefs to
+the set as they come in; that's what makes the numbers trustworthy.
+
+## What's in it
+| File | Purpose |
+|---|---|
+| `cutsmith/plan.py` | The EditPlan schema, the contract between AI and renderer |
+| `cutsmith/analyze.py` | ffprobe metadata, silence and scene detection, color stats, loudness |
+| `cutsmith/planner.py` | Claude planner (structured outputs, adaptive thinking, server-side refusal fallback) and offline rule planner |
+| `cutsmith/looks.py` | Parametric color engine: 12 base looks, invented looks, auto white balance and exposure, `.cube` writer |
+| `cutsmith/render.py` | EditPlan → ffmpeg filtergraph (trim/concat, speed, crop, LUT, vignette, grain, titles, fades, loudnorm) |
+| `cutsmith/plugins.py` | Planner plugins: Ollama, command, HTTP, Python class, router |
+| `cutsmith/validate.py` | Plan checker and repairer |
+| `cutsmith/datalog.py` | Edit/feedback logging and dataset export |
+| `cutsmith/evals.py`, `evals/cases.json` | Eval harness and cases |
+| `examples/` | Planner examples in Python, JavaScript and as a web service |
+| `cutsmith/cli.py` | CLI and preset store (`~/.cutsmith/presets`, override with `CUTSMITH_HOME`) |
+| `tests/` | Unit tests (`python -m pytest tests`) |
+
+## Known limits (next steps in the report)
+Color script blending is CPU-heavy (about 2× real time at 720p); production should blend on the GPU. No transcript yet, so no filler-word cuts or captions; Whisper is next. Reframing uses a fixed focus point rather than face tracking. SDR Rec.709 footage only (no log/HDR handling). The Claude and Ollama planners have not been run against the real services here (no API key, no Ollama); Ollama was tested against a stand-in server. The eval set is small and written by the developer; grow it with real user briefs.
