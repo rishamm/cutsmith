@@ -56,6 +56,9 @@ const S = {
   busy: 0, compare: false, tool: "ai", scrubbing: false,
 };
 const video = $("video"), canvas = $("canvas");
+const svg = (d, w = 18) => `<svg viewBox="0 0 24 24" width="${w}" height="${w}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const ICON_X = svg('<path d="M6 6l12 12M18 6L6 18"/>', 14);
+const setPlayIcon = (playing) => ($("play").innerHTML = playing ? svg('<path d="M9 5v14M15 5v14"/>') : svg('<path d="M8 5l11 7-11 7z"/>'));
 
 // ------------------------------------------------------------ status + toast
 function toast(msg, err = false) {
@@ -131,7 +134,7 @@ function seek(T) {
 async function loadProjects() {
   const list = await json("/api/projects");
   const item = (p) => `<li data-id="${p.id}" class="${S.project?.id === p.id ? "on" : ""}"><span>${esc(p.name)}</span>
-    <small class="muted">${p.versions} v</small><button data-del="${p.id}" title="Delete project">✕</button></li>`;
+    <small class="muted">${p.versions} v</small><button data-del="${p.id}" title="Delete project">${ICON_X}</button></li>`;
   $("projects").innerHTML = list.map(item).join("") || `<li class="muted">No projects yet</li>`;
   $("projList").innerHTML = list.map((p) => `<li data-id="${p.id}" class="${S.project?.id === p.id ? "on" : ""}">
     <span>${esc(p.name)}</span><small class="muted">${p.versions} v</small></li>`).join("") || `<li class="muted">No projects yet</li>`;
@@ -217,10 +220,10 @@ function renderVersions() {
   $("verSel").innerHTML = vs.map((v) => `<option value="${v.n}" ${v.n === S.selected ? "selected" : ""}>v${v.n} · ${esc(v.title)}</option>`).join("")
     || `<option>No versions yet</option>`;
   $("versions").innerHTML = vs.map((v) => {
-    const fb = v.feedback ? `<span>${v.feedback === "accepted" ? "👍" : "👎"}</span>` : "";
+    const fb = v.feedback ? `<span class="tag">${v.feedback === "accepted" ? "Good" : "Bad"}</span>` : "";
     const cost = v.usage?.cost_usd ? ` · $${v.usage.cost_usd}` : "";
     const out = v.preview ? ` · ${fmt(v.preview.output_sec)} · ${v.preview.size}` : "";
-    const warn = v.warnings?.length ? `<div class="warn">⚠ ${v.warnings.length} fix${v.warnings.length > 1 ? "es" : ""} applied by checker</div>` : "";
+    const warn = v.warnings?.length ? `<div class="warn">${v.warnings.length} fix${v.warnings.length > 1 ? "es" : ""} applied by checker</div>` : "";
     return `<div class="vcard ${S.selected === v.n ? "on" : ""}" data-n="${v.n}">
       <div class="t"><span>v${v.n} · ${esc(v.title)}</span>${fb}</div>
       <div class="meta">${esc(v.planner)}${out}${cost}${v.files["export.mp4"] ? " · exported" : ""}</div>
@@ -606,7 +609,7 @@ function syncPanels() {
   $("beats").innerHTML = beats.length ? beats.map(({ b, i }) => `<div class="beat" data-i="${i}">
       <input value="${esc(b.mood)}" data-f="mood" title="Mood">
       <select data-f="look">${Object.entries(LOOKS).map(([k, [l]]) => `<option value="${k}" ${k === b.look.base_look ? "selected" : ""}>${l}</option>`).join("")}</select>
-      <button data-f="del" title="Remove">✕</button>
+      <button data-f="del" title="Remove">${ICON_X}</button>
       <small>from ${tc(b.start)} of the footage · blend ${b.transition_sec}s</small></div>`).join("")
     : `<p class="hint">One look for the whole video. Add a mood at the playhead to change the grade along the story.</p>`;
   $("beats").querySelectorAll(".beat").forEach((el) => {
@@ -778,7 +781,7 @@ function drawGL() {
 function setMode(mode, force = false) {
   if (mode === "final" && !S.selected) return toast("Render a version first.");
   if (mode === S.mode && !force) return;
-  S.mode = mode; S.playing = false; video.pause(); $("play").textContent = "▶";
+  S.mode = mode; S.playing = false; video.pause(); setPlayIcon(false);
   document.querySelectorAll("#viewSeg button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
   const src = mode === "edit" ? S.proxySrc : `${vbase(S.selected)}/preview.mp4`;
   if (video.getAttribute("src") !== src) video.src = src;
@@ -794,8 +797,8 @@ function togglePlay() {
   if (!S.draft) return;
   if (video.paused) {
     if (S.mode === "edit" && S.T >= total() - 0.05) seek(0);
-    video.play(); S.playing = true; $("play").textContent = "❚❚";
-  } else { video.pause(); S.playing = false; $("play").textContent = "▶"; }
+    video.play(); S.playing = true; setPlayIcon(true);
+  } else { video.pause(); S.playing = false; setPlayIcon(false); }
 }
 function tick() {
   requestAnimationFrame(tick);
@@ -804,7 +807,7 @@ function tick() {
     if (!video.seeking) {
       const loc = locateProxy(video.currentTime);
       if (!video.paused) {
-        if (loc.end) { video.pause(); S.playing = false; $("play").textContent = "▶"; S.T = total(); }
+        if (loc.end) { video.pause(); S.playing = false; setPlayIcon(false); S.T = total(); }
         else if (loc.jump != null) { video.currentTime = loc.jump; S.T = loc.T; }   // skip cut material
         else S.T = loc.T;
       } else if (!S.scrubbing && loc.jump == null && !loc.end) S.T = Math.abs(loc.T - S.T) < 0.08 ? S.T : loc.T;
@@ -813,7 +816,7 @@ function tick() {
     if (S.textEls) S.draft.text_overlays.forEach((t, i) => { const el = S.textEls[i]; if (el) el.hidden = !(S.T >= t.start && S.T < t.end); });
   } else if (!video.seeking) {
     S.T = video.currentTime;
-    if (video.ended) { S.playing = false; $("play").textContent = "▶"; }
+    if (video.ended) { S.playing = false; setPlayIcon(false); }
   }
   showTime();
 }
@@ -831,9 +834,9 @@ function openExport() {
       <span>Quality</span><span>Full resolution, H.264 MP4</span></div>`;
     if (dirty) body += `<div class="note">You have unsaved changes. Export renders them first as a new version.</div>`;
     if (v.files["export.mp4"] && !dirty) body += `<div class="downloads">
-      <a class="btn primary" href="${vbase(v.n)}/export.mp4" download>⬇ Video</a>
-      <a class="btn" href="${vbase(v.n)}/grade.cube" download>⬇ LUT (.cube)</a>
-      <a class="btn" href="${vbase(v.n)}/plan.json" download>⬇ Edit plan</a></div>`;
+      <a class="btn primary" href="${vbase(v.n)}/export.mp4" download>Download video</a>
+      <a class="btn" href="${vbase(v.n)}/grade.cube" download>LUT (.cube)</a>
+      <a class="btn" href="${vbase(v.n)}/plan.json" download>Edit plan</a></div>`;
   }
   $("exportBody").innerHTML = body;
   $("exportGo").hidden = !v && !dirty;
@@ -870,6 +873,7 @@ async function savePreset() {
 // ------------------------------------------------------------ wiring
 async function init() {
   buildPanels();
+  setPlayIcon(false);
   const planners = await json("/api/planners");
   $("planner").innerHTML = planners.map((p) => `<option value="${p.spec}">${esc(p.label)}</option>`).join("");
   $("suggest").innerHTML = SUGGESTIONS.map((s) => `<button>${esc(s)}</button>`).join("");
