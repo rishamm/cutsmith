@@ -1,7 +1,22 @@
 import argparse
 import os
+import shutil
+import sys
 
-import uvicorn
+from importlib.util import find_spec
+
+missing = [pkg for pkg, mods in (("uvicorn", ["uvicorn"]), ("fastapi", ["fastapi"]),
+                                 ("python-multipart", ["python_multipart", "multipart"]))
+           if not any(find_spec(m) for m in mods)]
+if missing:
+    sys.exit(f"Missing Python packages: {', '.join(missing)}. Install the requirements first:\n"
+             f"    pip install -r requirements.txt")
+
+import uvicorn  # noqa: E402
+if not shutil.which("ffmpeg"):
+    sys.exit("ffmpeg is not installed. Install it first:\n"
+             "    Linux/Codespaces: sudo apt-get install -y ffmpeg\n"
+             "    Mac: brew install ffmpeg    Windows: winget install ffmpeg")
 
 ap = argparse.ArgumentParser(prog="python -m cutsmith.web")
 ap.add_argument("--host", default=os.environ.get("CUTSMITH_HOST", "127.0.0.1"))
