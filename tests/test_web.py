@@ -80,3 +80,30 @@ def test_password_gate(client, monkeypatch):
     assert client.get("/api/planners", auth=("any", "s3cret")).status_code == 200
     monkeypatch.delenv("CUTSMITH_PASSWORD")
     assert client.get("/api/planners").status_code == 200       # off by default for local use
+
+
+def test_chunked_upload(client, clip, monkeypatch):
+    import cutsmith.web.app as webapp
+    monkeypatch.setattr(webapp, "CHUNK_SIZE", 20_000)          # force many chunks
+    data = clip.read_bytes()
+    init = client.post("/api/uploads", json={"filename": "big.mp4", "size": len(data)}).json()
+    assert init["chunks"] == -(-len(data) // 20_000) and init["chunks"] > 2
+    uid, cs = init["upload_id"], init["chunk_size"]
+    assert client.post(f"/api/uploads/{uid}/complete").status_code == 400      # nothing sent yet
+    for i in range(init["chunks"]):
+        assert client.put(f"/api/uploads/{uid}/{i}", content=data[i * cs:(i + 1) * cs]).status_code == 200
+    assert client.put(f"/api/uploads/{uid}/0", content=data[:cs]).status_code == 200   # retry overwrites
+    assert client.put(f"/api/uploads/{uid}/1", content=b"short").status_code == 400    # truncated chunk
+    assert client.put(f"/api/uploads/{uid}/1", content=data[cs:2 * cs]).status_code == 200
+    res = client.post(f"/api/uploads/{uid}/complete").json()
+    assert wait(client, res["job"])["analysis"]["duration"] == pytest.approx(3, abs=0.2)
+    assert client.get(f"/api/projects/{res['id']}/source").content == data           # byte-identical
+
+
+def test_chunked_upload_limits(client, monkeypatch):
+    import cutsmith.web.app as webapp
+    monkeypatch.setattr(webapp, "MAX_UPLOAD", 1000)
+    assert client.post("/api/uploads", json={"filename": "a.mp4", "size": 5000}).status_code == 413
+    assert client.post("/api/uploads", json={"filename": "a.txt", "size": 10}).status_code == 400
+    assert client.post("/api/uploads", json={"filename": "a.mp4", "size": 0}).status_code == 400
+    assert client.put("/api/uploads/0123456789abcdef/0", content=b"x").status_code == 404

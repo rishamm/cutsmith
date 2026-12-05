@@ -62,12 +62,35 @@ async function loadProjects() {
   document.querySelectorAll("#projects li[data-id]").forEach((li) => (li.onclick = () => openProject(li.dataset.id)));
 }
 
+async function uploadChunked(file) {
+  // Big files go up in pieces so tunnels/proxies with request-size limits don't reject them.
+  const init = await json("/api/uploads", { filename: file.name, size: file.size });
+  const mb = (n) => (n / 1048576).toFixed(0);
+  for (let i = 0; i < init.chunks; i++) {
+    const blob = file.slice(i * init.chunk_size, Math.min(file.size, (i + 1) * init.chunk_size));
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await api(`/api/uploads/${init.upload_id}/${i}`, { method: "PUT", body: blob,
+          headers: { "Content-Type": "application/octet-stream" } });
+        break;
+      } catch (e) {
+        if (attempt >= 4) throw new Error(`Upload failed at ${Math.round((i / init.chunks) * 100)}%: ${e.message}`);
+        $("statusText").textContent = `Network hiccup, retrying (${attempt}/3)`;
+        await new Promise((r) => setTimeout(r, 1000 * attempt));
+      }
+    }
+    const done = Math.min(file.size, (i + 1) * init.chunk_size);
+    $("statusText").textContent = `Uploading ${file.name}: ${Math.round((done / file.size) * 100)}% (${mb(done)} of ${mb(file.size)} MB)`;
+  }
+  $("statusText").textContent = "Finishing upload";
+  return json(`/api/uploads/${init.upload_id}/complete`, {});
+}
+
 async function upload(file) {
   if (!file) return;
-  const form = new FormData(); form.append("file", file);
   busy(true, `Uploading ${file.name}`);
   let res;
-  try { res = await api("/api/projects", { method: "POST", body: form }).then((r) => r.json()); }
+  try { res = await uploadChunked(file); }
   catch (e) { busy(false); return toast(e.message, true); }
   busy(false);
   await loadProjects();

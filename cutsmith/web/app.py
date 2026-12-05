@@ -251,19 +251,113 @@ def list_projects():
     return out
 
 
-@app.post("/api/projects")
-async def create_project(file: UploadFile = File(...)):
-    ext = Path(file.filename or "video.mp4").suffix.lower()
+def _new_project(filename: str) -> tuple[str, Path, str]:
+    ext = Path(filename or "video.mp4").suffix.lower()
     if ext not in VIDEO_EXT:
-        raise HTTPException(400, f"Unsupported file type {ext}")
+        raise HTTPException(400, f"Unsupported file type '{ext or 'none'}'. Use one of: {', '.join(sorted(VIDEO_EXT))}")
     pid = time.strftime("%y%m%d") + "-" + uuid.uuid4().hex[:8]
     d = projects_dir() / pid
     d.mkdir()
-    with open(d / f"source{ext}", "wb") as out:
-        shutil.copyfileobj(file.file, out, length=4 * 1024 * 1024)
-    _write(d / "project.json", {"id": pid, "name": Path(file.filename or "video").stem[:80],
+    return pid, d, ext
+
+
+def _finish_project(pid: str, d: Path, filename: str, ext: str) -> dict:
+    _write(d / "project.json", {"id": pid, "name": Path(filename or "video").stem[:80],
                                 "source": f"source{ext}", "created": time.time()})
     return {"id": pid, "job": submit("analyze", _analyze_job, pid)}
+
+
+@app.post("/api/projects")
+async def create_project(file: UploadFile = File(...)):
+    """Single-request upload (fine for small files and API clients)."""
+    pid, d, ext = _new_project(file.filename)
+    with open(d / f"source{ext}", "wb") as out:
+        shutil.copyfileobj(file.file, out, length=4 * 1024 * 1024)
+    return _finish_project(pid, d, file.filename, ext)
+
+
+# ---- chunked uploads: big files in small pieces, so proxies and tunnels with request-size
+# limits (GitHub Codespaces, Cloudflare, many hosts) don't reject them, and a failed piece is retried.
+CHUNK_SIZE = 8 * 1024 * 1024
+MAX_UPLOAD = int(os.environ.get("CUTSMITH_MAX_UPLOAD_MB", "8192")) * 1024 * 1024
+
+
+def uploads_dir() -> Path:
+    d = datalog.home() / "uploads"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _upload(uid: str) -> tuple[Path, dict]:
+    if not re.fullmatch(r"[a-f0-9]{16}", uid):
+        raise HTTPException(400, "bad upload id")
+    d = uploads_dir() / uid
+    meta = _read(d / "meta.json")
+    if not meta:
+        raise HTTPException(404, "upload not found or already finished")
+    return d, meta
+
+
+class UploadStart(BaseModel):
+    filename: str
+    size: int
+
+
+@app.post("/api/uploads")
+def start_upload(req: UploadStart):
+    ext = Path(req.filename).suffix.lower()
+    if ext not in VIDEO_EXT:
+        raise HTTPException(400, f"Unsupported file type '{ext or 'none'}'. Use one of: {', '.join(sorted(VIDEO_EXT))}")
+    if req.size <= 0:
+        raise HTTPException(400, "The file is empty")
+    if req.size > MAX_UPLOAD:
+        raise HTTPException(413, f"File is {req.size / 1e9:.1f} GB; the limit is {MAX_UPLOAD / 1e9:.1f} GB "
+                                 f"(set CUTSMITH_MAX_UPLOAD_MB to change it)")
+    uid = uuid.uuid4().hex[:16]
+    d = uploads_dir() / uid
+    d.mkdir()
+    chunks = -(-req.size // CHUNK_SIZE)
+    _write(d / "meta.json", {"filename": req.filename, "size": req.size, "chunks": chunks, "started": time.time()})
+    return {"upload_id": uid, "chunk_size": CHUNK_SIZE, "chunks": chunks}
+
+
+@app.put("/api/uploads/{uid}/{index}")
+async def upload_chunk(uid: str, index: int, request: Request):
+    d, meta = _upload(uid)
+    if not 0 <= index < meta["chunks"]:
+        raise HTTPException(400, "chunk index out of range")
+    expected = min(CHUNK_SIZE, meta["size"] - index * CHUNK_SIZE)
+    tmp = d / f"{index}.part.tmp"
+    written = 0
+    with open(tmp, "wb") as out:
+        async for piece in request.stream():
+            written += len(piece)
+            if written > expected:
+                raise HTTPException(400, "chunk larger than expected")
+            out.write(piece)
+    if written != expected:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(400, f"chunk {index} incomplete ({written} of {expected} bytes); retry it")
+    tmp.replace(d / f"{index}.part")      # a retried chunk simply overwrites
+    return {"ok": True, "received": written}
+
+
+@app.post("/api/uploads/{uid}/complete")
+def complete_upload(uid: str):
+    d, meta = _upload(uid)
+    missing = [i for i in range(meta["chunks"]) if not (d / f"{i}.part").exists()]
+    if missing:
+        raise HTTPException(400, f"{len(missing)} chunk(s) missing, e.g. #{missing[0]}")
+    pid, pdir, ext = _new_project(meta["filename"])
+    with open(pdir / f"source{ext}", "wb") as out:
+        for i in range(meta["chunks"]):
+            with open(d / f"{i}.part", "rb") as part:
+                shutil.copyfileobj(part, out, length=4 * 1024 * 1024)
+    if (pdir / f"source{ext}").stat().st_size != meta["size"]:
+        shutil.rmtree(pdir)
+        raise HTTPException(400, "assembled file size doesn't match; please upload again")
+    shutil.rmtree(d)
+    return _finish_project(pid, pdir, meta["filename"], ext)
 
 
 @app.get("/api/projects/{pid}")

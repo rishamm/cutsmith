@@ -36,6 +36,8 @@ math as the render), then **Save as new version**. **Export full quality** rende
 download the video, the `.cube` LUT and the plan. Use 👍/👎 and manual adjustments to feed the training-data logs.
 Tick **Revise selected** to have the planner change the current version instead of starting over.
 
+Uploads are sent in 8 MB pieces with automatic retries, so large files work through Codespaces and other
+proxies with request-size limits (the default cap is 8 GB; change it with `CUTSMITH_MAX_UPLOAD_MB`).
 Projects are stored in `~/.cutsmith/projects/` (change it with `CUTSMITH_HOME`). The server listens on
 localhost only by default; it has no login yet, so don't expose it to the internet as is.
 
