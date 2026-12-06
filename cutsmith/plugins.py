@@ -172,7 +172,14 @@ class OllamaPlanner:
                 hint = f" Installed: {', '.join(have)}." if have else " No models are installed yet."
                 raise RuntimeError(f"The Ollama model '{self.model}' isn't downloaded. Run: ollama pull {self.model}"
                                    f" (or pick an installed model).{hint}") from exc
-            raise RuntimeError(f"Ollama error {exc.code}: {exc.read().decode(errors='replace')[:300]}") from exc
+            detail = exc.read().decode(errors="replace")[:300]
+            if re.search(r"terminated|killed|out of memory|signal|exit status", detail, re.I):
+                raise RuntimeError(
+                    f"Ollama's model process stopped while planning ({detail}). This usually means the computer "
+                    f"ran out of memory. Try a smaller model (ollama pull qwen3:1.7b), a machine with more RAM, "
+                    f"or the Gemini planner (free key from aistudio.google.com). "
+                    f"Check `free -h` and the Ollama log for details.") from exc
+            raise RuntimeError(f"Ollama error {exc.code}: {detail}") from exc
         except TimeoutError as exc:
             raise RuntimeError(f"Ollama took longer than {self.timeout / 60:.0f} minutes. On a computer without a "
                                "graphics card, use a smaller model (e.g. qwen3:1.7b) or the Gemini planner.") from exc
