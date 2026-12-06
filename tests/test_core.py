@@ -115,3 +115,20 @@ def test_rules_title_phrasings_and_revision():
     rev = r.plan('ADD TITLE AT THE START "WINTER"', a, current=cur)[0]
     assert rev.reframe.aspect == "9:16" and rev.look.base_look == "noir" and rev.look.grain == 0.3
     assert [t.text for t in rev.text_overlays] == ["WINTER"]
+
+
+def test_pause_removal_never_removes_everything(tmp_path):
+    """Footage with no speech (quiet ambience) reads as one long pause; keep it instead of failing."""
+    import subprocess
+    from cutsmith.analyze import analyze, probe
+    from cutsmith.plan import EditPlan, SilenceRemoval
+    from cutsmith.render import render
+    src = tmp_path / "quiet.mp4"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=15:duration=4",
+                    "-f", "lavfi", "-i", "sine=frequency=200:duration=4,volume=-50dB", "-shortest",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(src)], check=True)
+    plan = EditPlan(title="t", rationale="", silence_removal=SilenceRemoval(enabled=True))
+    out = tmp_path / "out.mp4"
+    summary = render(plan, src, out, analyze(src), preview=True)
+    assert probe(out)["duration"] > 3.5
+    assert any("pause removal skipped" in n for n in summary["notes"])

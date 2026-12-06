@@ -40,7 +40,7 @@ def _subtract(ranges, cuts):
     return out
 
 
-def compute_timeline(plan: EditPlan, src: Path, info: dict) -> list[tuple[float, float]]:
+def compute_timeline(plan: EditPlan, src: Path, info: dict, notes: list | None = None) -> list[tuple[float, float]]:
     dur = info["duration"]
     ranges = [(max(0.0, s.start), min(dur, s.end)) for s in plan.keep_segments] or [(0.0, dur)]
     ranges = [(s, e) for s, e in ranges if e - s > 0.05]
@@ -50,7 +50,17 @@ def compute_timeline(plan: EditPlan, src: Path, info: dict) -> list[tuple[float,
         sil = detect_silences(src, sr.threshold_db, sr.min_silence_sec)
         cuts = [(s + sr.padding_sec, min(e, dur) - sr.padding_sec) for s, e in sil]
         cuts = [(s, e) for s, e in cuts if e - s > 0.05]
-        ranges = _subtract(ranges, cuts)
+        trimmed = _subtract(ranges, cuts)
+        before = sum(e - s for s, e in ranges)
+        after = sum(e - s for s, e in trimmed if e - s >= 0.15)
+        if after < max(1.0, 0.2 * before):
+            # Nearly everything reads as "silence": music, ambience or quiet speech below the
+            # threshold. Cutting would leave (almost) nothing, so keep the footage instead.
+            if notes is not None:
+                notes.append(f"note: pause removal skipped: it would have kept only {after:.1f}s of {before:.1f}s "
+                             f"(the audio is quieter than {sr.threshold_db:g} dB almost everywhere, e.g. no speech)")
+        else:
+            ranges = trimmed
     ranges = [(round(s, 3), round(e, 3)) for s, e in ranges if e - s >= 0.15]
 
     if plan.max_duration:
@@ -130,7 +140,8 @@ def _atempo_chain(speed: float) -> list[str]:
 def build_command(plan: EditPlan, src: Path, out: Path, workdir: Path, analysis: dict | None = None,
                   preview: bool = False) -> tuple[list[str], dict]:
     info = probe(src)
-    ranges = compute_timeline(plan, src, info)
+    notes: list[str] = []
+    ranges = compute_timeline(plan, src, info, notes)
     has_audio = info["has_audio"] and not plan.audio.mute
     speed = min(max(plan.speed, 0.25), 4.0)
     out_dur = sum(e - s for s, e in ranges) / speed
@@ -250,6 +261,8 @@ def build_command(plan: EditPlan, src: Path, out: Path, workdir: Path, analysis:
                "output_sec": round(out_dur, 2), "size": f"{_even(w)}x{_even(h)}", "lut": str(cube)}
     if beats:
         summary["color_script"] = [f"{t:.1f}s {b.mood}" for t, _, b in beats]
+    if notes:
+        summary["notes"] = notes
     # machine-readable timeline for editors (not printed by the CLI)
     summary["timeline"] = {"ranges": [[s, e] for s, e in ranges], "speed": speed,
                            "beats": [[t, ramp, b.mood, b.look.base_look] for t, ramp, b in beats]}
