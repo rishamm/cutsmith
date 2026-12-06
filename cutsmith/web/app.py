@@ -224,6 +224,10 @@ def _edit_job(jid: str, pid: str, prompt: str, planner_spec: str | None, variant
                      f"the instruction asks, and keep everything else.\nCURRENT PLAN:\n{json.dumps(prev)}")
 
     _set(jid, message=f"Planning with {name}")
+    try:
+        planner.progress = lambda msg: _set(jid, message=msg)   # live status from slow planners (Ollama)
+    except AttributeError:
+        pass
     t0 = time.time()
     if prev and getattr(planner, "supports_current", False):
         raw = planner.plan(prompt, analysis, variants, load_presets(), current=EditPlan.model_validate(prev))

@@ -230,3 +230,42 @@ def test_ollama_missing_model_and_listing(monkeypatch):
     specs = [p["spec"] for p in TestClient(app).get("/api/planners").json()]
     assert "ollama:qwen3:4b" in specs and "ollama:qwen3:14b" not in specs
     srv.shutdown()
+
+
+def test_ollama_streams_with_progress_and_no_thinking():
+    import http.server
+    import json as _json
+    import threading
+    from cutsmith.plugins import OllamaPlanner
+    seen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            req = _json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(req)
+            if "think" in req and req["model"] == "old":      # an Ollama that rejects the think flag
+                body = _json.dumps({"error": "think value not supported"}).encode()
+                self.send_response(400); self.send_header("Content-Length", str(len(body))); self.end_headers()
+                return self.wfile.write(body)
+            plan = _json.dumps({"plans": [{"title": "Winter", "rationale": "r"}]})
+            self.send_response(200); self.end_headers()
+            for i in range(0, len(plan), 7):                   # token-ish chunks, one JSON object per line
+                self.wfile.write((_json.dumps({"message": {"content": plan[i:i + 7]}, "done": False}) + "\n").encode())
+            self.wfile.write((_json.dumps({"message": {"content": ""}, "done": True,
+                                           "prompt_eval_count": 700, "eval_count": 40}) + "\n").encode())
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    host = f"http://127.0.0.1:{srv.server_port}"
+    p = OllamaPlanner("qwen3:4b", host)
+    msgs = []
+    p.progress = msgs.append
+    assert p.plan("x", {"duration": 5.0})[0].title == "Winter"
+    assert seen[-1]["think"] is False and seen[-1]["stream"] is True
+    assert msgs and p.last_usage["output_tokens"] == 40
+    old = OllamaPlanner("old", host)                            # retried without the think flag
+    assert old.plan("x", {"duration": 5.0})[0].title == "Winter" and "think" not in seen[-1]
+    srv.shutdown()
