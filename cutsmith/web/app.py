@@ -536,7 +536,8 @@ def job(jid: str):
 @app.get("/api/planners")
 def planners():
     return [
-        {"spec": "", "label": "Auto (Claude if signed in, else rules)"},
+        {"spec": "", "label": "Auto (Claude, else Gemini, else rules)"},
+        {"spec": "gemini", "label": "Gemini: free tier (Google AI Studio key)"},
         {"spec": "rules", "label": "Rules: free, keywords only"},
         {"spec": "claude", "label": "Claude Opus 5.5: best, paid"},
         {"spec": "claude:claude-sonnet-5-5", "label": "Claude Sonnet 5.5: cheaper"},

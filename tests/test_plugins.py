@@ -113,3 +113,79 @@ def test_eval_runs_on_rules_planner():
     report = run_eval("rules")
     s = report["summary"]
     assert s["cases"] >= 30 and s["errors"] == 0 and 0 < s["case_pass_rate"] < 1
+
+
+def _fake_gemini(behaviour):
+    """A stand-in for the Gemini API. behaviour: 'ok' | 'schema400' | 'limit'."""
+    import http.server
+    import json as _json
+    import threading
+    seen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, obj):
+            body = _json.dumps(obj).encode()
+            self.send_response(code); self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+
+        def do_GET(self):
+            assert self.headers["x-goog-api-key"] == "test-key"
+            self._send(200, {"models": [
+                {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.0-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.0-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.0-pro", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/text-embedding-004", "supportedGenerationMethods": ["embedContent"]}]})
+
+        def do_POST(self):
+            req = _json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append((self.path, req))
+            if behaviour == "limit":
+                return self._send(429, {"error": {"message": "Resource has been exhausted"}})
+            if behaviour == "schema400" and "responseJsonSchema" in req["generationConfig"]:
+                return self._send(400, {"error": {"message": "Invalid JSON schema"}})
+            plan = {"plans": [{"title": "Snowy vertical", "rationale": "cold", "reframe": {"aspect": "9:16"},
+                               "text_overlays": [{"text": "WINTER", "start": 0.3, "end": 3}]}]}
+            self._send(200, {"candidates": [{"content": {"parts": [{"text": "```json\n" + _json.dumps(plan) + "\n```"}]}}],
+                             "usageMetadata": {"promptTokenCount": 900, "candidatesTokenCount": 120}})
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, seen
+
+
+import pytest
+
+
+@pytest.mark.parametrize("behaviour", ["ok", "schema400"])
+def test_gemini_planner(monkeypatch, behaviour):
+    from cutsmith.plugins import load_planner
+    srv, seen = _fake_gemini(behaviour)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("CUTSMITH_GEMINI_URL", f"http://127.0.0.1:{srv.server_port}")
+    p = load_planner("gemini")
+    assert p.model == "gemini-3.0-flash"                      # newest stable flash, not lite/pro
+    plans = p.plan('add title "WINTER", vertical', {"duration": 10.0}, 1, {})
+    assert plans[0].reframe.aspect == "9:16" and plans[0].text_overlays[0].text == "WINTER"
+    assert seen[-1][0].endswith("/models/gemini-3.0-flash:generateContent")
+    assert p.last_usage["cost_usd"] == 0.0 and p.last_usage["input_tokens"] == 900
+    if behaviour == "schema400":                              # retried with the schema in the prompt
+        assert len(seen) == 2 and "JSON schema" in seen[1][1]["contents"][0]["parts"][0]["text"]
+    srv.shutdown()
+
+
+def test_gemini_limit_message_and_auto(monkeypatch):
+    from cutsmith.plugins import load_planner
+    srv, _ = _fake_gemini("limit")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("CUTSMITH_GEMINI_URL", f"http://127.0.0.1:{srv.server_port}")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("CUTSMITH_PLANNER", raising=False)
+    p = load_planner("auto")                                  # no Claude key -> Gemini
+    assert p.name.startswith("gemini:")
+    with pytest.raises(RuntimeError, match="free-tier limit"):
+        p.plan("anything", {"duration": 5.0}, 1, {})
+    srv.shutdown()

@@ -117,9 +117,10 @@ Any planner can write the edit plan; Cutsmith analyzes, validates and renders. P
 
 | Spec | What | Cost |
 |---|---|---|
-| `auto` (default) | Claude if signed in, else rules | — |
+| `auto` (default) | Claude if signed in, else Gemini if `GEMINI_API_KEY` is set, else rules | — |
 | `rules` | Built-in keyword planner | Free |
 | `claude[:MODEL]` | Claude API, e.g. `claude:claude-sonnet-5-5` | Paid per token |
+| `gemini[:MODEL]` | Google Gemini with a free [Google AI Studio](https://aistudio.google.com) key in `GEMINI_API_KEY`; picks the newest Flash model | Free tier (rate-limited) |
 | `ollama:MODEL[@HOST]` | Local open model via [Ollama](https://ollama.com), schema-constrained | Free (your hardware) |
 | `file.py:Class` / `module:Class` | Your own Python planner (`examples/my_planner.py`) | Yours |
 | `cmd:COMMAND` | Any language: JSON in on stdin, plans out on stdout (`examples/agent.js`) | Yours |
