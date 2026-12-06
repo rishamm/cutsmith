@@ -104,7 +104,7 @@ class OllamaPlanner:
     """Free local open models through Ollama (https://ollama.com).
     The JSON schema is passed as `format`, so the model can only answer with valid plans."""
 
-    def __init__(self, model: str, host: str | None = None, timeout: float = 600):
+    def __init__(self, model: str, host: str | None = None, timeout: float = 1200):
         self.model = model
         self.host = (host or os.environ.get("OLLAMA_HOST") or "http://localhost:11434").rstrip("/")
         if not self.host.startswith("http"):
@@ -116,16 +116,56 @@ class OllamaPlanner:
     def plan(self, prompt, analysis, variants=1, presets=None):
         from .planner import SYSTEM_PROMPT, _brief
         body = {
-            "model": self.model, "stream": False, "format": PlanSet.model_json_schema(),
-            "options": {"temperature": 0.7},
+            "model": self.model, "stream": True, "format": PlanSet.model_json_schema(),
+            # Thinking models (qwen3, deepseek-r1...) otherwise write long hidden reasoning first,
+            # which takes many minutes on a CPU. The schema keeps the answer on track without it.
+            "think": False, "keep_alive": "30m",
+            "options": {"temperature": 0.6, "num_predict": 3000},
             "messages": [{"role": "system", "content": SYSTEM_PROMPT},
                          {"role": "user", "content": _brief(prompt, analysis, variants, presets or {})}],
         }
+        try:
+            text, done = self._stream(body)
+        except RuntimeError as exc:
+            if "think" not in str(exc).lower():
+                raise
+            body.pop("think")          # older Ollama, or a model that can't switch thinking off
+            text, done = self._stream(body)
+        self.last_usage = {"model": self.model, "input_tokens": done.get("prompt_eval_count"),
+                           "output_tokens": done.get("eval_count"), "cost_usd": 0.0}
+        return parse_plans(text)
+
+    def _stream(self, body):
+        """POST /api/chat with streaming, reporting progress so slow CPUs don't look frozen."""
+        import time
         req = urllib.request.Request(f"{self.host}/api/chat", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"}, method="POST")
+        report = getattr(self, "progress", None) or (lambda msg: None)
+        report(f"Loading {self.model} (first run after a restart can take a minute)")
+        parts, done, n, t0, last = [], {}, 0, time.time(), 0.0
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                data = json.loads(resp.read().decode())
+                for line in resp:
+                    if not line.strip():
+                        continue
+                    chunk = json.loads(line)
+                    if chunk.get("error"):
+                        raise RuntimeError(f"Ollama error: {chunk['error']}")
+                    msg = chunk.get("message", {})
+                    parts.append(msg.get("content", ""))
+                    if msg.get("content") or msg.get("thinking"):
+                        n += 1
+                    now = time.time()
+                    if now - last > 1:
+                        last = now
+                        if n == 0:
+                            report(f"{self.model} is reading the brief ({now - t0:.0f}s)")
+                        else:
+                            report(f"{self.model} is writing the plan: {n} tokens, {now - t0:.0f}s "
+                                   f"(about {n / max(now - t0, 1e-3):.1f} tokens/s; a plan is ~300 to 800)")
+                    if chunk.get("done"):
+                        done = chunk
+                        break
         except urllib.error.HTTPError as exc:
             if exc.code == 404:   # Ollama is running but this model isn't downloaded
                 have = ollama_models(self.host)
@@ -133,12 +173,13 @@ class OllamaPlanner:
                 raise RuntimeError(f"The Ollama model '{self.model}' isn't downloaded. Run: ollama pull {self.model}"
                                    f" (or pick an installed model).{hint}") from exc
             raise RuntimeError(f"Ollama error {exc.code}: {exc.read().decode(errors='replace')[:300]}") from exc
+        except TimeoutError as exc:
+            raise RuntimeError(f"Ollama took longer than {self.timeout / 60:.0f} minutes. On a computer without a "
+                               "graphics card, use a smaller model (e.g. qwen3:1.7b) or the Gemini planner.") from exc
         except OSError as exc:
             raise RuntimeError(f"Can't reach Ollama at {self.host} ({exc}). Is `ollama serve` running "
                                f"and `ollama pull {self.model}` done?") from exc
-        self.last_usage = {"model": self.model, "input_tokens": data.get("prompt_eval_count"),
-                           "output_tokens": data.get("eval_count"), "cost_usd": 0.0}
-        return parse_plans(data["message"]["content"])
+        return "".join(parts), done
 
 
 def gemini_key() -> str | None:
