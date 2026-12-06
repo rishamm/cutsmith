@@ -88,6 +88,18 @@ class HttpPlanner:
             return parse_plans(resp.read().decode())
 
 
+def ollama_models(host: str | None = None, timeout: float = 0.5) -> list[str]:
+    """Models installed in a local Ollama, or [] if Ollama isn't running."""
+    host = (host or os.environ.get("OLLAMA_HOST") or "http://localhost:11434").rstrip("/")
+    if not host.startswith("http"):
+        host = "http://" + host
+    try:
+        with urllib.request.urlopen(f"{host}/api/tags", timeout=timeout) as resp:
+            return sorted(m["name"] for m in json.loads(resp.read().decode()).get("models", []))
+    except Exception:
+        return []
+
+
 class OllamaPlanner:
     """Free local open models through Ollama (https://ollama.com).
     The JSON schema is passed as `format`, so the model can only answer with valid plans."""
@@ -114,6 +126,13 @@ class OllamaPlanner:
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 data = json.loads(resp.read().decode())
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:   # Ollama is running but this model isn't downloaded
+                have = ollama_models(self.host)
+                hint = f" Installed: {', '.join(have)}." if have else " No models are installed yet."
+                raise RuntimeError(f"The Ollama model '{self.model}' isn't downloaded. Run: ollama pull {self.model}"
+                                   f" (or pick an installed model).{hint}") from exc
+            raise RuntimeError(f"Ollama error {exc.code}: {exc.read().decode(errors='replace')[:300]}") from exc
         except OSError as exc:
             raise RuntimeError(f"Can't reach Ollama at {self.host} ({exc}). Is `ollama serve` running "
                                f"and `ollama pull {self.model}` done?") from exc

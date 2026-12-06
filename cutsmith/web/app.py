@@ -34,7 +34,7 @@ from ..analyze import analyze
 from ..cli import load_presets, save_preset
 from ..looks import apply_look, auto_exposure, balance_gains, resolve_look
 from ..plan import EditPlan, Look, Segment
-from ..plugins import load_planner, planner_name
+from ..plugins import load_planner, ollama_models, planner_name
 from ..render import render
 from ..validate import PlanRejected, validate_plan
 
@@ -542,8 +542,7 @@ def planners():
         {"spec": "claude", "label": "Claude Opus 5.5: best, paid"},
         {"spec": "claude:claude-sonnet-5-5", "label": "Claude Sonnet 5.5: cheaper"},
         {"spec": "route:rules|claude", "label": "Router: rules for simple, Claude for creative"},
-        {"spec": "ollama:qwen3:14b", "label": "Ollama local model: free"},
-    ]
+    ] + [{"spec": f"ollama:{m}", "label": f"Ollama {m}: free, local"} for m in ollama_models()]
 
 
 class LutRequest(BaseModel):

@@ -189,3 +189,44 @@ def test_gemini_limit_message_and_auto(monkeypatch):
     with pytest.raises(RuntimeError, match="free-tier limit"):
         p.plan("anything", {"duration": 5.0}, 1, {})
     srv.shutdown()
+
+
+def test_ollama_missing_model_and_listing(monkeypatch):
+    import http.server
+    import json as _json
+    import threading
+    from cutsmith.plugins import OllamaPlanner, ollama_models
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, obj):
+            body = _json.dumps(obj).encode()
+            self.send_response(code); self.send_header("Content-Length", str(len(body))); self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            self._send(200, {"models": [{"name": "qwen3:4b"}]})
+
+        def do_POST(self):
+            req = _json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if req["model"] != "qwen3:4b":
+                return self._send(404, {"error": f"model '{req['model']}' not found"})
+            self._send(200, {"message": {"content": _json.dumps({"plans": [{"title": "t", "rationale": "r"}]})}})
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    host = f"http://127.0.0.1:{srv.server_port}"
+    assert ollama_models(host) == ["qwen3:4b"]
+    assert ollama_models("http://127.0.0.1:1") == []                # not running -> empty, no error
+    with pytest.raises(RuntimeError, match=r"isn't downloaded.*ollama pull qwen3:14b.*Installed: qwen3:4b"):
+        OllamaPlanner("qwen3:14b", host).plan("x", {"duration": 5.0})
+    assert OllamaPlanner("qwen3:4b", host).plan("x", {"duration": 5.0})[0].title == "t"
+
+    monkeypatch.setenv("OLLAMA_HOST", host)                          # the web menu lists installed models
+    from fastapi.testclient import TestClient
+    from cutsmith.web.app import app
+    specs = [p["spec"] for p in TestClient(app).get("/api/planners").json()]
+    assert "ollama:qwen3:4b" in specs and "ollama:qwen3:14b" not in specs
+    srv.shutdown()
