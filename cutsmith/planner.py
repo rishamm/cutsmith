@@ -113,10 +113,17 @@ class RulePlanner:
     """Deterministic keyword planner. Good enough for presets and demos;
     the Claude planner is what makes the product creative."""
 
-    def plan(self, prompt: str, analysis: dict, variants: int = 1, presets: dict | None = None) -> list[EditPlan]:
+    supports_current = True   # can revise a given plan instead of starting over
+
+    def plan(self, prompt: str, analysis: dict, variants: int = 1, presets: dict | None = None,
+             current: EditPlan | None = None) -> list[EditPlan]:
         p = prompt.lower()
         dur = analysis.get("duration", 0)
-        plan = EditPlan(title="Rule-based edit", rationale="Keyword interpretation of the brief (offline mode).")
+        if current is not None:   # revision: keep everything, change only what the brief mentions
+            plan = current.model_copy(deep=True)
+            plan.rationale = f"Revised from the previous version: {prompt.strip()[:120]}"
+        else:
+            plan = EditPlan(title="Rule-based edit", rationale="Keyword interpretation of the brief (offline mode).")
 
         for name, preset in (presets or {}).items():
             if name.lower() in p:
@@ -150,7 +157,7 @@ class RulePlanner:
         if m:
             plan.keep_segments = [Segment(start=float(m.group(1)), end=min(float(m.group(2)), dur or 1e9))]
 
-        look = plan.look if plan.look.base_look != "none" else Look()
+        look = plan.look.model_copy(deep=True)
         for pattern, name in LOOK_KEYWORDS:
             if re.search(pattern, p):
                 look.base_look = name
@@ -167,9 +174,17 @@ class RulePlanner:
         if script:
             plan.color_script = script
 
-        m = re.search(r"(?:title|text|caption|headline)\s*[:=]?\s*[\"“']([^\"”']+)[\"”']", prompt, re.I)
+        # 'title "Day 1"', 'add a title at the start "WINTER"', 'caption: "..."'
+        m = re.search(r"\b(?:title|text|caption|headline|heading)s?\b[^\"“”\n]{0,40}?[\"“]([^\"“”]+)[\"”]", prompt, re.I) \
+            or re.search(r"\b(?:title|text|caption|headline)\s*[:=]?\s*'([^']+)'", prompt, re.I)
         if m:
-            plan.text_overlays = [TextOverlay(text=m.group(1), start=0.3, end=3.5, position="center", size=0.08)]
+            text = m.group(1).strip()
+            at_end = re.search(r"\b(?:at|in) the end\b|\bending\b|\boutro\b", p)
+            out_dur = (dur or 4) / plan.speed
+            start = max(0.0, out_dur - 3.5) if at_end else 0.3
+            title = TextOverlay(text=text, start=round(start, 2), end=round(min(start + 3.2, out_dur), 2),
+                                position="center", size=0.08)
+            plan.text_overlays = [t for t in plan.text_overlays if t.text != text] + [title]
 
         if "fade" in p:
             plan.transitions = Transitions(fade_in=0.5, fade_out=0.8)
