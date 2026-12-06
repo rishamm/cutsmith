@@ -6,9 +6,10 @@ and optionally a `last_usage` dict (tokens, cost) for logging.
 
 Choose one with --planner SPEC or the CUTSMITH_PLANNER environment variable:
 
-    auto                      Claude if credentials work, else rules (default)
+    auto                      Claude if credentials work, else Gemini if GEMINI_API_KEY is set, else rules
     rules                     offline keyword planner (free)
     claude[:MODEL]            Claude API, e.g. claude:claude-sonnet-5-5 (paid)
+    gemini[:MODEL]            Google Gemini API with a Google AI Studio key (free tier available)
     ollama:MODEL[@HOST]       local open model via Ollama, e.g. ollama:qwen3:14b (free)
     path/to/file.py:Class     your own Python planner class
     package.module:Class      the same, from an installed module
@@ -28,6 +29,7 @@ import os
 import re
 import shlex
 import subprocess
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -120,6 +122,107 @@ class OllamaPlanner:
         return parse_plans(data["message"]["content"])
 
 
+def gemini_key() -> str | None:
+    return os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+
+
+class GeminiPlanner:
+    """Google Gemini through the Gemini API, with a key from Google AI Studio (aistudio.google.com).
+    The free tier has rate limits but no cost. Set GEMINI_API_KEY (or GOOGLE_API_KEY).
+    With no model given, the newest available "flash" model is picked automatically."""
+
+    FALLBACK_MODEL = "gemini-2.5-flash"
+
+    def __init__(self, model: str | None = None, key: str | None = None, timeout: float = 240):
+        self.key = key or gemini_key()
+        if not self.key:
+            raise RuntimeError("No Gemini key: create one at aistudio.google.com and set GEMINI_API_KEY")
+        self.base = (os.environ.get("CUTSMITH_GEMINI_URL") or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
+        self.timeout = timeout
+        self.model = model or self._pick_model()
+        self.name = f"gemini:{self.model}"
+        self.last_usage: dict = {}
+
+    def _call(self, method: str, path: str, body: dict | None = None) -> dict:
+        req = urllib.request.Request(f"{self.base}/{path}", method=method,
+                                     data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"Content-Type": "application/json", "x-goog-api-key": self.key})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                return json.loads(resp.read().decode())
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode(errors="replace")
+            try:
+                detail = json.loads(detail)["error"]["message"]
+            except Exception:
+                detail = detail[:300]
+            if exc.code == 429:
+                raise RuntimeError("Gemini free-tier limit reached. Wait a minute (or until tomorrow for the "
+                                   f"daily limit) and try again. ({detail})") from exc
+            if exc.code in (400, 401, 403) and "key" in detail.lower():
+                raise RuntimeError(f"Gemini rejected the API key: {detail}") from exc
+            raise GeminiHTTPError(exc.code, detail) from exc
+        except OSError as exc:
+            raise RuntimeError(f"Can't reach the Gemini API ({exc})") from exc
+
+    def _pick_model(self) -> str:
+        """Newest stable 'flash' model that can generate content (flash has the most generous free tier)."""
+        try:
+            models = self._call("GET", "models?pageSize=200").get("models", [])
+        except Exception:
+            return self.FALLBACK_MODEL
+        def version(name):
+            m = re.search(r"gemini-(\d+(?:\.\d+)?)", name)
+            return float(m.group(1)) if m else 0.0
+        names = [m["name"].split("/")[-1] for m in models
+                 if "generateContent" in m.get("supportedGenerationMethods", [])]
+        flash = [n for n in names if re.fullmatch(r"gemini-[\d.]+-flash", n)] or \
+                [n for n in names if "flash" in n and not re.search(r"lite|image|tts|live|audio|thinking", n)]
+        return max(flash, key=version) if flash else self.FALLBACK_MODEL
+
+    def plan(self, prompt, analysis, variants=1, presets=None):
+        from .planner import SYSTEM_PROMPT, _brief
+        schema = PlanSet.model_json_schema()
+        brief = _brief(prompt, analysis, variants, presets or {})
+        body = {
+            "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+            "contents": [{"role": "user", "parts": [{"text": brief}]}],
+            "generationConfig": {"temperature": 0.7, "responseMimeType": "application/json",
+                                 "responseJsonSchema": schema},
+        }
+        path = f"models/{self.model}:generateContent"
+        try:
+            data = self._call("POST", path, body)
+        except GeminiHTTPError as exc:
+            if exc.code != 400:
+                raise RuntimeError(f"Gemini error {exc.code}: {exc.detail}") from exc
+            # Older models/APIs reject a full JSON schema: describe it in the prompt instead.
+            body["generationConfig"].pop("responseJsonSchema")
+            body["contents"][0]["parts"][0]["text"] = (
+                f"{brief}\n\nAnswer with JSON only, matching this JSON schema:\n{json.dumps(schema)}")
+            try:
+                data = self._call("POST", path, body)
+            except GeminiHTTPError as exc2:
+                raise RuntimeError(f"Gemini error {exc2.code}: {exc2.detail}") from exc2
+        u = data.get("usageMetadata", {})
+        self.last_usage = {"model": data.get("modelVersion", self.model), "input_tokens": u.get("promptTokenCount"),
+                           "output_tokens": u.get("candidatesTokenCount"), "cost_usd": 0.0}
+        cands = data.get("candidates") or []
+        if not cands:
+            raise RuntimeError(f"Gemini returned no answer ({data.get('promptFeedback', {}).get('blockReason', 'unknown reason')})")
+        text = "".join(p.get("text", "") for p in cands[0].get("content", {}).get("parts", []) if not p.get("thought"))
+        if not text.strip():
+            raise RuntimeError(f"Gemini returned an empty answer (finish reason: {cands[0].get('finishReason')})")
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
+        return parse_plans(text)
+
+
+class GeminiHTTPError(Exception):
+    def __init__(self, code: int, detail: str):
+        super().__init__(f"{code}: {detail}")
+        self.code, self.detail = code, detail
+
+
 CREATIVE_HINTS = re.compile(
     r"cinematic|story|mood|creative|vibe|feel|emotion|surprise|direction|versions?|variants?|"
     r"make it (?:pop|better|interesting)|style|aesthetic|arc|like a (?:movie|film|trailer)")
@@ -177,13 +280,19 @@ def load_planner(spec: str | None = None):
             return p
         except Exception as exc:
             why = "no API key set (ANTHROPIC_API_KEY)" if not os.environ.get("ANTHROPIC_API_KEY") else type(exc).__name__
-            print(f"[cutsmith] Claude not available: {why}. Using the free rules planner.")
-            spec = "rules"
+            if gemini_key():
+                print(f"[cutsmith] Claude not available: {why}. Using Gemini (GEMINI_API_KEY).")
+                spec = "gemini"
+            else:
+                print(f"[cutsmith] Claude not available: {why}. Using the free rules planner.")
+                spec = "rules"
     if spec == "rules":
         p = RulePlanner(); p.name = "rules"; return p
     if spec == "claude" or spec.startswith("claude:"):
         model = spec.partition(":")[2] or MODEL
         p = ClaudePlanner(model=model); p.name = f"claude:{model}"; return p
+    if spec == "gemini" or spec.startswith("gemini:"):
+        return GeminiPlanner(spec.partition(":")[2] or None)
     if spec.startswith("ollama:"):
         model, _, host = spec[len("ollama:"):].partition("@")
         return OllamaPlanner(model, host or None)
