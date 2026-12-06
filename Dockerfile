@@ -1,5 +1,6 @@
 # Cutsmith web app. Build: docker build -t cutsmith .
 # Run:   docker run -p 8000:8000 -e CUTSMITH_PASSWORD=change-me -v cutsmith-data:/data cutsmith
+# Full stack (web + workers + Redis): see docker-compose.yml and docs/DEPLOY.md
 FROM python:3.12-slim
 
 RUN apt-get update \

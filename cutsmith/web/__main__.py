@@ -27,4 +27,7 @@ if args.host not in ("127.0.0.1", "localhost") and not os.environ.get("CUTSMITH_
           "this server can use it (and your planner credits).")
 shown = "localhost" if args.host in ("0.0.0.0", "127.0.0.1") else args.host
 print(f"Cutsmith is running: open http://{shown}:{args.port}")
-uvicorn.run("cutsmith.web.app:app", host=args.host, port=args.port, log_level="warning")
+# Several web processes only make sense with the Redis queue (local jobs live inside one process).
+workers = int(os.environ.get("WEB_CONCURRENCY", "1")) if os.environ.get("REDIS_URL") else 1
+uvicorn.run("cutsmith.web.app:app", host=args.host, port=args.port, log_level="warning", workers=workers,
+            proxy_headers=True, forwarded_allow_ips="*")

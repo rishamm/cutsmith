@@ -4,3 +4,4 @@ numpy
 fastapi>=0.110
 uvicorn>=0.29
 python-multipart
+redis>=5
