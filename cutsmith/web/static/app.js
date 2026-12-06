@@ -15,6 +15,8 @@ const api = async (path, opts = {}) => {
 const json = (path, body) => api(path, body === undefined ? {} : {
   method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
 }).then((r) => r.json());
+const put = (path, body) => api(path, { method: "PUT", headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body) }).then((r) => r.json());
 const clone = (x) => JSON.parse(JSON.stringify(x));
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -53,7 +55,7 @@ const normalize = (p) => { const d = defaultPlan(); return { ...d, ...p, look: {
 const S = {
   project: null, versions: [], selected: null, base: null, draft: null, clips: [], bounds: [], pmap: [[0, 0, 0]],
   cutsChanged: false, saved: "", undo: [], redo: [], sel: null, textSel: null, mode: "edit", T: 0, pps: 40,
-  busy: 0, compare: false, tool: "ai", scrubbing: false,
+  busy: 0, compare: false, tool: "ai", scrubbing: false, planners: [], settings: null,
 };
 const video = $("video"), canvas = $("canvas");
 const svg = (d, w = 18) => `<svg viewBox="0 0 24 24" width="${w}" height="${w}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
@@ -325,6 +327,11 @@ async function sendEdit() {
   if (!S.project) return toast("Upload a video first.", true);
   if (!prompt) return toast("Describe the edit you want first.", true);
   if (isDirty() && !confirm("The AI works from the last rendered version, so your unsaved timeline changes will be dropped. Continue?")) return;
+  const choice = S.planners.find((p) => p.spec === $("planner").value);
+  if (choice && choice.ready === false) {
+    const name = choice.needs === "gemini_api_key" ? "Gemini" : "Claude";
+    return showAlert(`${name} key needed`, `The ${choice.label.split(":")[0]} planner needs a ${name} API key. Add it in Settings, or pick another planner.`);
+  }
   const body = { prompt, planner: $("planner").value || null, variants: +$("variants").value, parent: $("revise").checked ? S.selected : null };
   try {
     const { job } = await json(`/api/projects/${S.project.id}/edit`, body);
@@ -338,7 +345,78 @@ async function sendEdit() {
       const note = S.versions.find((v) => v.n === res.versions[0])?.warnings?.find((w) => w.startsWith("note: "));
       toast(`Created ${res.versions.map((n) => "v" + n).join(", ")}${note ? ". " + note.slice(6, 7).toUpperCase() + note.slice(7) : ""}`, false);
     }
-  } catch (e) { toast(e.message, true); }
+  } catch (e) { plannerError(e.message); }
+}
+
+// Key, limit and planner problems get a dialog with a way to fix them; anything else is a toast.
+function plannerError(msg) {
+  const m = msg.replace(/^\w*Error: /, "");
+  if (/limit reached|429|quota/i.test(m)) return showAlert("Free limit reached", m + "\n\nYou can also add another key or switch planner in Settings.");
+  if (/key|credential|authenticat|401|403|permission/i.test(m)) return showAlert("API key problem", m);
+  if (/ollama|gemini|claude|planner|unreachable|can't reach/i.test(m)) return showAlert("Planner problem", m);
+  toast(msg, true);
+}
+function showAlert(title, msg, action = "Open Settings") {
+  $("alertTitle").textContent = title; $("alertMsg").textContent = msg;
+  $("alertAction").textContent = action; $("alertAction").hidden = !action;
+  $("alertModal").hidden = false;
+}
+
+// ------------------------------------------------------------ settings
+const SVC = { gemini: "gemini_api_key", anthropic: "anthropic_api_key" };
+async function loadSettings() {
+  S.settings = await json("/api/settings");
+  const st = S.settings;
+  document.querySelectorAll(".key-alert").forEach((el) => (el.hidden = !!st.ai_ready));
+  return st;
+}
+async function loadPlanners() {
+  S.planners = await json("/api/planners");
+  const cur = $("planner").value;
+  $("planner").innerHTML = S.planners.map((p) =>
+    `<option value="${esc(p.spec)}">${esc(p.label)}${p.ready === false ? " (add key)" : ""}</option>`).join("");
+  if (S.planners.some((p) => p.spec === cur)) $("planner").value = cur;
+}
+async function openSettings() {
+  $("alertModal").hidden = true;
+  const st = await loadSettings();
+  for (const [svc, key] of Object.entries(SVC)) {
+    const k = st[key];
+    $("in-" + svc).value = "";
+    $("in-" + svc).placeholder = k.set ? `Saved ${k.masked}${k.source === "environment" ? " (from server environment)" : ""}. Paste to replace` : "Paste key";
+    badge(svc, k.set ? "Added" : "Not set", k.set);
+  }
+  $("in-ollama").value = st.ollama_host.value || "";
+  badge("ollama", st.ollama_models.length ? `${st.ollama_models.length} model${st.ollama_models.length > 1 ? "s" : ""}` : "Not found", st.ollama_models.length > 0);
+  for (const r of ["gemini", "anthropic", "ollama"]) setResult(r, "");
+  const opts = [["", "Auto: Claude, else Gemini, else rules"], ["gemini", "Gemini"], ["claude", "Claude Opus"],
+    ["claude:claude-sonnet-5-5", "Claude Sonnet"], ["rules", "Rules (no AI)"], ...st.ollama_models.map((m) => [`ollama:${m}`, `Ollama ${m}`])];
+  const cur = st.default_planner.value || "";
+  if (cur && !opts.some(([v]) => v === cur)) opts.push([cur, cur]);
+  $("in-planner").innerHTML = opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("");
+  $("in-planner").value = cur;
+  const warn = $("settingsWarn");
+  warn.hidden = st.password_protected;
+  warn.innerHTML = `<div><strong>No password set.</strong> Anyone who can open this address can use your keys. Set <code>CUTSMITH_PASSWORD</code> on the server before hosting it publicly.</div>`;
+  $("settingsModal").hidden = false;
+}
+function badge(svc, text, on) { const b = $("st-" + svc); b.textContent = text; b.className = "badge" + (on ? " on" : ""); }
+function setResult(svc, text, ok) { const r = $("res-" + svc); r.textContent = text; r.className = "result" + (ok === true ? " ok" : ok === false ? " bad" : ""); }
+async function testService(svc) {
+  setResult(svc, "Checking…");
+  try {
+    const r = await json("/api/settings/test", { service: svc, value: $("in-" + svc).value.trim() || null });
+    setResult(svc, r.message, r.ok);
+  } catch (e) { setResult(svc, e.message, false); }
+}
+async function saveSettings(extra = {}) {
+  const body = { default_planner: $("in-planner").value, ollama_host: $("in-ollama").value.trim(), ...extra };
+  for (const [svc, key] of Object.entries(SVC)) { const v = $("in-" + svc).value.trim(); if (v) body[key] = v; }
+  try {
+    await put("/api/settings", body);
+    await loadSettings(); await loadPlanners();
+    return true;
+  } catch (e) { showAlert("Couldn't save settings", e.message, ""); return false; }
 }
 
 // ------------------------------------------------------------ timeline
@@ -883,8 +961,20 @@ async function savePreset() {
 async function init() {
   buildPanels();
   setPlayIcon(false);
-  const planners = await json("/api/planners");
-  $("planner").innerHTML = planners.map((p) => `<option value="${p.spec}">${esc(p.label)}</option>`).join("");
+  await Promise.all([loadPlanners(), loadSettings()]);
+  $("settingsBtn").onclick = openSettings;
+  document.querySelectorAll(".key-alert-btn").forEach((b) => (b.onclick = openSettings));
+  $("settingsX").innerHTML = ICON_X;
+  $("settingsX").onclick = $("settingsClose").onclick = () => ($("settingsModal").hidden = true);
+  $("settingsSave").onclick = async () => { if (await saveSettings()) { $("settingsModal").hidden = true; toast("Settings saved."); } };
+  document.querySelectorAll("[data-test]").forEach((b) => (b.onclick = () => testService(b.dataset.test)));
+  document.querySelectorAll("[data-clear]").forEach((b) => (b.onclick = async () => {
+    const svc = b.closest(".set").querySelector("[data-test]").dataset.test;
+    $("in-" + svc).value = "";
+    if (await saveSettings({ [b.dataset.clear]: "" })) { await openSettings(); setResult(svc, "Removed.", true); }
+  }));
+  $("alertClose").onclick = () => ($("alertModal").hidden = true);
+  $("alertAction").onclick = openSettings;
   $("suggest").innerHTML = SUGGESTIONS.map((s) => `<button>${esc(s)}</button>`).join("");
   $("suggest").querySelectorAll("button").forEach((b) => (b.onclick = () => { $("prompt").value = b.textContent; $("prompt").focus(); }));
   for (const id of ["fileInput", "fileInput2", "fileInput3"]) $(id).onchange = (e) => { upload(e.target.files[0]); e.target.value = ""; };
@@ -939,7 +1029,7 @@ async function init() {
     else if (k === "ArrowRight") seek(S.T + (e.shiftKey ? 1 : 1 / 30));
     else if (k === "Home") seek(0);
     else if (k === "End") seek(total());
-    else if (k === "Escape") { $("exportModal").hidden = true; selectClip(null); }
+    else if (k === "Escape") { for (const m of ["exportModal", "settingsModal", "alertModal"]) $(m).hidden = true; selectClip(null); }
   });
   renderTimeline();
   requestAnimationFrame(tick);

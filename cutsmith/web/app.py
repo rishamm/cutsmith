@@ -16,9 +16,7 @@ import re
 import secrets
 import shutil
 import subprocess
-import threading
 import time
-import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -29,13 +27,14 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import datalog
-from ..analyze import analyze
+from .. import datalog, settings
+from . import jobs
+from ..analyze import analyze, probe
 from ..cli import load_presets, save_preset
 from ..looks import apply_look, auto_exposure, balance_gains, resolve_look
 from ..plan import EditPlan, Look, Segment
-from ..plugins import load_planner, ollama_models, planner_name
-from ..render import render
+from ..plugins import gemini_key, load_planner, ollama_models, planner_name
+from ..render import compute_timeline, render
 from ..validate import PlanRejected, validate_plan
 
 STATIC = Path(__file__).parent / "static"
@@ -68,9 +67,9 @@ async def password_gate(request: Request, call_next):
 @app.get("/healthz")
 def healthz():
     return {"ok": True}
-_pool = ThreadPoolExecutor(max_workers=2)
-_jobs: dict[str, dict] = {}
-_lock = threading.Lock()
+
+
+settings.apply()
 
 
 # ------------------------------------------------------------------ storage
@@ -128,26 +127,13 @@ def version_info(vdir: Path) -> dict:
 # ------------------------------------------------------------------ jobs
 
 def submit(kind: str, fn, *args) -> str:
-    jid = uuid.uuid4().hex[:10]
-    with _lock:
-        _jobs[jid] = {"id": jid, "kind": kind, "status": "queued", "message": "", "result": None,
-                      "error": None, "started": time.time()}
-
-    def runner():
-        _set(jid, status="running")
-        try:
-            _set(jid, status="done", result=fn(jid, *args))
-        except Exception as exc:  # surfaced to the page
-            traceback.print_exc()
-            _set(jid, status="error", error=f"{type(exc).__name__}: {exc}")
-
-    _pool.submit(runner)
-    return jid
+    """Queue a job: in this process (default) or for the worker processes (when REDIS_URL is set)."""
+    jobs.TASKS.setdefault(kind, fn)
+    return jobs.backend().submit(kind, *args)
 
 
 def _set(jid: str, **kw):
-    with _lock:
-        _jobs[jid].update(kw)
+    jobs.backend().set(jid, **kw)
 
 
 def make_strips(d: Path, report: dict) -> dict:
@@ -170,27 +156,29 @@ def make_strips(d: Path, report: dict) -> dict:
 
 def _analyze_job(jid: str, pid: str):
     d = project_dir(pid)
-    _set(jid, message="Analyzing footage")
-    report = analyze(source_path(d))
+    _set(jid, message="Analyzing footage and building the timeline")
+    report = analyze(source_path(d), strips_dir=d)     # thumbnails and waveform come from the same passes
+    strips = report.pop("strips", None) or make_strips(d, report)
     _write(d / "analysis.json", report)
-    _set(jid, message="Building timeline thumbnails")
     meta = _read(d / "project.json", {})
-    meta["strips"] = make_strips(d, report)
+    meta["strips"] = strips
     _write(d / "project.json", meta)
     return {"analysis": report}
 
 
 def _render_version(jid: str, d: Path, vdir: Path, plan: EditPlan, analysis: dict, label: str):
-    _set(jid, message=f"Rendering preview: {label}")
-    summary = render(plan, source_path(d), vdir / "preview.mp4", analysis, preview=True,
-                     keep_lut=vdir / "grade.cube")
+    """Render the graded preview and the editor's live-view proxy at the same time."""
+    src = source_path(d)
     # The editor's live view: same cut, no grade and no text, so color and text can be
     # previewed instantly in the browser (WebGL LUT + HTML text) on the edited timeline.
-    _set(jid, message=f"Preparing live edit view: {label}")
-    ranges = summary["timeline"]["ranges"]
+    ranges = compute_timeline(plan, src, probe(src))
     proxy_plan = EditPlan(title="proxy", rationale="", keep_segments=[Segment(start=s, end=e) for s, e in ranges],
                           look=Look(auto_balance=False))   # 1x, uncropped, ungraded, no text/fades
-    render(proxy_plan, source_path(d), vdir / "proxy.mp4", analysis, preview=True)
+    _set(jid, message=f"Rendering: {label}")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        proxy = pool.submit(render, proxy_plan, src, vdir / "proxy.mp4", analysis, True, None, "ultrafast")
+        summary = render(plan, src, vdir / "preview.mp4", analysis, preview=True, keep_lut=vdir / "grade.cube")
+        proxy.result()
     info = _read(vdir / "version.json", {})
     info["preview"] = summary
     for n in summary.get("notes", []):
@@ -287,6 +275,9 @@ def _export_job(jid: str, pid: str, n: int):
     info["export"] = summary
     _write(vdir / "version.json", info)
     return summary
+
+
+jobs.TASKS.update(analyze=_analyze_job, edit=_edit_job, manual=_manual_job, export=_export_job)
 
 
 # ------------------------------------------------------------------ API
@@ -531,22 +522,120 @@ def presets():
 
 @app.get("/api/jobs/{jid}")
 def job(jid: str):
-    with _lock:
-        if jid not in _jobs:
-            raise HTTPException(404)
-        return dict(_jobs[jid])
+    found = jobs.backend().get(jid)
+    if not found:
+        raise HTTPException(404)
+    return found
 
 
 @app.get("/api/planners")
 def planners():
-    return [
-        {"spec": "", "label": "Auto (Claude, else Gemini, else rules)"},
-        {"spec": "gemini", "label": "Gemini: free tier (Google AI Studio key)"},
-        {"spec": "rules", "label": "Rules: free, keywords only"},
-        {"spec": "claude", "label": "Claude Opus 5.5: best, paid"},
-        {"spec": "claude:claude-sonnet-5-5", "label": "Claude Sonnet 5.5: cheaper"},
-        {"spec": "route:rules|claude", "label": "Router: rules for simple, Claude for creative"},
-    ] + [{"spec": f"ollama:{m}", "label": f"Ollama {m}: free, local"} for m in ollama_models()]
+    settings.apply()
+    out = [
+        {"spec": "", "label": f"Auto ({os.environ.get('CUTSMITH_PLANNER') or 'Claude, else Gemini, else rules'})"},
+        {"spec": "gemini", "label": "Gemini: free tier (Google AI Studio key)", "needs": "gemini_api_key",
+         "ready": bool(gemini_key())},
+        {"spec": "rules", "label": "Rules: free, keywords only", "ready": True},
+        {"spec": "claude", "label": "Claude Opus 5.5: best, paid", "needs": "anthropic_api_key",
+         "ready": bool(os.environ.get("ANTHROPIC_API_KEY"))},
+        {"spec": "claude:claude-sonnet-5-5", "label": "Claude Sonnet 5.5: cheaper", "needs": "anthropic_api_key",
+         "ready": bool(os.environ.get("ANTHROPIC_API_KEY"))},
+        {"spec": "route:rules|claude", "label": "Router: rules for simple, Claude for creative",
+         "needs": "anthropic_api_key", "ready": bool(os.environ.get("ANTHROPIC_API_KEY"))},
+    ]
+    return out + [{"spec": f"ollama:{m}", "label": f"Ollama {m}: free, self-hosted", "ready": True}
+                  for m in ollama_models()]
+
+
+# ------------------------------------------------------------------ settings
+
+@app.get("/api/settings")
+def get_settings():
+    data = settings.public()
+    data["ollama_models"] = ollama_models()
+    data["password_protected"] = bool(os.environ.get("CUTSMITH_PASSWORD"))
+    data["jobs"] = jobs.backend().kind
+    data["ai_ready"] = bool(data["gemini_api_key"]["set"] or data["anthropic_api_key"]["set"] or data["ollama_models"])
+    return data
+
+
+class SettingsUpdate(BaseModel):
+    gemini_api_key: str | None = None
+    anthropic_api_key: str | None = None
+    ollama_host: str | None = None
+    default_planner: str | None = None
+
+
+def _settings_allowed():
+    # Anyone who can open the app can change its keys, so on a public address require the password.
+    host = os.environ.get("CUTSMITH_HOST", "127.0.0.1")
+    if host not in ("127.0.0.1", "localhost") and not os.environ.get("CUTSMITH_PASSWORD") \
+            and not os.environ.get("CUTSMITH_ALLOW_OPEN_SETTINGS"):
+        raise HTTPException(403, "Set CUTSMITH_PASSWORD on the server before changing settings from the web: "
+                                 "without it, anyone who can reach this address could read your usage or "
+                                 "replace your keys.")
+
+
+@app.put("/api/settings")
+def put_settings(req: SettingsUpdate):
+    _settings_allowed()
+    changes = {k: v for k, v in req.model_dump().items() if v is not None}
+    if "default_planner" in changes and changes["default_planner"]:
+        try:
+            load_planner_spec_check(changes["default_planner"])
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+    settings.save(changes)
+    return get_settings()
+
+
+def load_planner_spec_check(spec: str):
+    ok = spec in ("auto", "rules", "claude", "gemini") or spec.startswith(("claude:", "gemini:", "ollama:", "route:"))
+    if not ok:
+        raise ValueError(f"Unknown planner {spec!r}")
+
+
+class SettingsTest(BaseModel):
+    service: str                  # gemini | anthropic | ollama
+    value: str | None = None      # a key or host typed in the form but not saved yet
+
+
+@app.post("/api/settings/test")
+def test_settings(req: SettingsTest):
+    """Check a key or host without spending tokens. Uses the typed value, else the saved one."""
+    settings.apply()
+    try:
+        if req.service == "gemini":
+            from ..plugins import GeminiPlanner
+            key = req.value or gemini_key()
+            if not key:
+                return {"ok": False, "message": "No Gemini key yet."}
+            p = GeminiPlanner.__new__(GeminiPlanner)
+            p.key, p.timeout = key, 15
+            p.base = (os.environ.get("CUTSMITH_GEMINI_URL") or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
+            p._call("GET", "models?pageSize=1")
+            return {"ok": True, "message": f"Gemini key works. Model: {p._pick_model()}"}
+        if req.service == "anthropic":
+            key = req.value or os.environ.get("ANTHROPIC_API_KEY")
+            if not key:
+                return {"ok": False, "message": "No Claude key yet."}
+            import anthropic
+            from ..planner import MODEL
+            anthropic.Anthropic(api_key=key, max_retries=0, timeout=15).models.retrieve(MODEL)
+            return {"ok": True, "message": "Claude key works."}
+        if req.service == "ollama":
+            host = req.value or os.environ.get("OLLAMA_HOST") or "http://localhost:11434"
+            models = ollama_models(host, timeout=3)
+            if not models:
+                return {"ok": False, "message": f"No models found at {host}. Is Ollama running there, "
+                                                "with a model pulled (ollama pull qwen3:4b)?"}
+            return {"ok": True, "message": f"Ollama works: {', '.join(models)}", "models": models}
+    except Exception as exc:
+        msg = str(exc)
+        if "authentication" in type(exc).__name__.lower() or "401" in msg:
+            msg = "The key was rejected. Check that you copied all of it."
+        return {"ok": False, "message": msg[:300]}
+    raise HTTPException(400, "unknown service")
 
 
 class LutRequest(BaseModel):

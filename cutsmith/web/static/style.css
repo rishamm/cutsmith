@@ -227,3 +227,30 @@ a.btn.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
 #tx_pos button { border: 0 !important; }
 #tx_pos button:nth-child(even) { border-left: 1px solid var(--line2) !important; }
 #tx_pos button:nth-child(n+3) { border-top: 1px solid var(--line2) !important; }
+
+/* settings + alerts */
+.dialog.wide { width: min(560px, 94vw); max-height: 88vh; overflow: auto; }
+.dialog-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.dialog-head h2 { margin: 0; }
+.set { border-top: 1px solid var(--line); padding: 12px 0 6px; }
+.set-head { display: flex; align-items: center; gap: 8px; }
+.set h3 { font-size: 13px; margin: 0; font-weight: 600; }
+.set .hint { margin: 4px 0 8px; }
+.set select { width: 100%; }
+.keyrow { display: flex; gap: 6px; }
+.keyrow input { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line2); border-radius: 6px; padding: 5px 8px; font: inherit; }
+.keyrow input:focus { outline: none; border-color: var(--sel); }
+.result { font-size: 12px; min-height: 16px; margin-top: 5px; color: var(--muted); }
+.result.ok { color: #15803d; }
+.result.bad { color: var(--danger); }
+.badge { font-size: 11px; border: 1px solid var(--line2); border-radius: 10px; padding: 0 7px; color: var(--muted); }
+.badge.on { border-color: #86efac; background: #f0fdf4; color: #15803d; }
+.hint.small { font-size: 11.5px; margin-top: 10px; }
+.alert { display: flex; gap: 10px; align-items: center; justify-content: space-between; border-radius: 6px; padding: 9px 11px;
+  font-size: 12.5px; margin: 0 0 12px; border: 1px solid; }
+.alert.warn { background: #fffbeb; border-color: #fde68a; color: #78350f; }
+.alert.err { background: #fef2f2; border-color: #fecaca; color: #7f1d1d; }
+.alert strong { font-weight: 600; }
+button.sm { padding: 3px 9px; font-size: 12px; white-space: nowrap; flex: none; }
+.alert-msg { font-size: 13px; line-height: 1.5; margin: 0 0 6px; white-space: pre-wrap; word-break: break-word; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; background: var(--soft2); padding: 0 3px; border-radius: 3px; }

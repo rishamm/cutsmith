@@ -11,3 +11,4 @@ demo/plugins/
 *.mp4
 *.mov
 train.jsonl
+.env

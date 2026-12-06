@@ -40,6 +40,9 @@ the middle, a multi-track timeline at the bottom (video with thumbnails, text, c
   crop to 9:16 / 1:1 / 4:5, change speed, fades, mute, loudness and pause removal. Changes play back instantly
   (live WebGL grade with the same LUT math as the render, and the cuts are skipped during playback); undo and redo
   with `Ctrl+Z` / `Ctrl+Shift+Z`. **Render changes** saves them as a new version.
+- **Settings** (gear icon): add a Gemini or Claude key, point to an Ollama server, pick the default planner.
+  Keys stay on the server and are shown masked. Missing keys, rate limits and planner errors show an alert
+  with a link to Settings.
 - **Rendered** view plays the final preview; **Export** renders full quality and offers the video, the `.cube` LUT
   and the plan. 👍/👎 and your manual changes feed the training-data logs.
 
@@ -60,7 +63,17 @@ If the codespace opens without the app (for example after a network timeout duri
 The forwarded link is private to your GitHub account unless you change the port's visibility. Stop the codespace
 when you're done, because idle codespaces still use your free hours.
 
-### Docker (any server or cloud host)
+### Production: web + workers + Redis (docker compose)
+```bash
+cp .env.example .env
+```
+```bash
+docker compose up -d --build
+```
+The web app only queues jobs; workers render them (scale with `--scale worker=3`). Add `--profile https` for
+automatic HTTPS on your domain and `--profile ollama` for a local Ollama. Full guide: [`docs/DEPLOY.md`](docs/DEPLOY.md).
+
+### Docker, single container
 ```bash
 docker build -t cutsmith .
 ```
@@ -72,7 +85,7 @@ Then open http://localhost:8000; any username works with the password. Projects,
 can run this image; they set `PORT` automatically.
 
 **Before putting it on the internet:** always set `CUTSMITH_PASSWORD` and serve it over HTTPS (most hosts do this
-for you). The password is a stopgap for testing: real user accounts, usage limits and a job queue are still to do.
+for you). The password is a stopgap for testing: real user accounts and usage limits are still to do.
 `/healthz` stays open for the host's health checks.
 
 ## Use (command line)
@@ -179,8 +192,11 @@ the set as they come in; that's what makes the numbers trustworthy.
 | `cutsmith/evals.py`, `evals/cases.json` | Eval harness and cases |
 | `examples/` | Planner examples in Python, JavaScript and as a web service |
 | `cutsmith/cli.py` | CLI and preset store (`~/.cutsmith/presets`, override with `CUTSMITH_HOME`) |
-| `cutsmith/web/` | Web app: FastAPI backend (`app.py`) and a no-build HTML/JS frontend with the live WebGL grade (`static/`) |
+| `cutsmith/web/` | Web app: FastAPI backend (`app.py`), job queue (`jobs.py`: threads, or Redis + workers) and a no-build HTML/JS frontend with the live WebGL grade (`static/`) |
+| `cutsmith/worker.py` | Render worker for the Redis queue (`python -m cutsmith.worker`) |
+| `cutsmith/settings.py` | Keys and planner settings saved from the web app |
+| `docker-compose.yml`, `deploy/`, `docs/DEPLOY.md` | Production stack and hosting guide |
 | `tests/` | Unit tests (`python -m pytest tests`) |
 
 ## Known limits (next steps in the report)
-The web app has no accounts or authentication yet and runs jobs in-process (no queue or GPU workers). Color script blending is CPU-heavy (about 2× real time at 720p); production should blend on the GPU. No transcript yet, so no filler-word cuts or captions; Whisper is next. Reframing uses a fixed focus point rather than face tracking. SDR Rec.709 footage only (no log/HDR handling). The Claude and Ollama planners have not been run against the real services here (no API key, no Ollama); Ollama was tested against a stand-in server. The eval set is small and written by the developer; grow it with real user briefs.
+The web app has no user accounts yet (one shared password). Color script blending is CPU-heavy (about 2× real time at 720p); production should blend on the GPU. No transcript yet, so no filler-word cuts or captions; Whisper is next. Reframing uses a fixed focus point rather than face tracking. SDR Rec.709 footage only (no log/HDR handling). The Claude and Ollama planners have not been run against the real services here (no API key, no Ollama); Ollama was tested against a stand-in server. The eval set is small and written by the developer; grow it with real user briefs.

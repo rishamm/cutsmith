@@ -1,0 +1,13 @@
+# Automatic HTTPS (Let's Encrypt) for $DOMAIN. Point the domain's DNS A record at this server first.
+{$DOMAIN} {
+	encode gzip
+	request_body {
+		max_size 64MB
+	}
+	reverse_proxy web:8000 {
+		transport http {
+			read_timeout 10m
+			write_timeout 10m
+		}
+	}
+}

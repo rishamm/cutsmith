@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import os
 import shutil
 import subprocess
 import tempfile
@@ -17,6 +18,13 @@ FONT_CANDIDATES = [
     "/Library/Fonts/Arial Bold.ttf",
     "C:/Windows/Fonts/arialbd.ttf",
 ]
+def x264_preset(preview: bool) -> str:
+    """Encoder speed. 'faster' keeps exports close to 'medium' quality at about twice the speed."""
+    if preview:
+        return os.environ.get("CUTSMITH_PREVIEW_PRESET", "veryfast")
+    return os.environ.get("CUTSMITH_EXPORT_PRESET", "faster")
+
+
 ASPECTS = {"16:9": 16 / 9, "9:16": 9 / 16, "1:1": 1.0, "4:5": 4 / 5}
 
 
@@ -138,7 +146,7 @@ def _atempo_chain(speed: float) -> list[str]:
 
 
 def build_command(plan: EditPlan, src: Path, out: Path, workdir: Path, analysis: dict | None = None,
-                  preview: bool = False) -> tuple[list[str], dict]:
+                  preview: bool = False, preset: str | None = None) -> tuple[list[str], dict]:
     info = probe(src)
     notes: list[str] = []
     ranges = compute_timeline(plan, src, info, notes)
@@ -255,7 +263,7 @@ def build_command(plan: EditPlan, src: Path, out: Path, workdir: Path, analysis:
            "-filter_complex_script", str(graph), "-map", "[vout]"]
     if has_audio:
         cmd += ["-map", "[aout]", "-c:a", "aac", "-b:a", "160k"]
-    cmd += ["-c:v", "libx264", "-preset", "veryfast" if preview else "medium",
+    cmd += ["-c:v", "libx264", "-preset", preset or x264_preset(preview),
             "-crf", "23" if preview else "19", "-movflags", "+faststart", str(out)]
     summary = {"segments": len(ranges), "source_kept_sec": round(sum(e - s for s, e in ranges), 2),
                "output_sec": round(out_dur, 2), "size": f"{_even(w)}x{_even(h)}", "lut": str(cube)}
@@ -270,9 +278,9 @@ def build_command(plan: EditPlan, src: Path, out: Path, workdir: Path, analysis:
 
 
 def render(plan: EditPlan, src: Path, out: Path, analysis: dict | None = None, preview=False,
-           keep_lut: Path | None = None) -> dict:
+           keep_lut: Path | None = None, preset: str | None = None) -> dict:
     with tempfile.TemporaryDirectory(prefix="cutsmith-") as tmp:
-        cmd, summary = build_command(plan, src, out, Path(tmp), analysis, preview)
+        cmd, summary = build_command(plan, src, out, Path(tmp), analysis, preview, preset)
         res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0:
             raise RuntimeError(f"ffmpeg failed:\n{res.stderr[-2000:]}")
