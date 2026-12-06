@@ -176,7 +176,8 @@ def load_planner(spec: str | None = None):
             p.name = f"claude:{p.model}"
             return p
         except Exception as exc:
-            print(f"[cutsmith] Claude unavailable ({type(exc).__name__}); using the free rules planner.")
+            why = "no API key set (ANTHROPIC_API_KEY)" if not os.environ.get("ANTHROPIC_API_KEY") else type(exc).__name__
+            print(f"[cutsmith] Claude not available: {why}. Using the free rules planner.")
             spec = "rules"
     if spec == "rules":
         p = RulePlanner(); p.name = "rules"; return p

@@ -193,6 +193,9 @@ def _render_version(jid: str, d: Path, vdir: Path, plan: EditPlan, analysis: dic
     render(proxy_plan, source_path(d), vdir / "proxy.mp4", analysis, preview=True)
     info = _read(vdir / "version.json", {})
     info["preview"] = summary
+    for n in summary.get("notes", []):
+        if n not in info.setdefault("warnings", []):
+            info["warnings"].append(n)
     _write(vdir / "version.json", info)
     return summary
 
