@@ -100,3 +100,18 @@ def test_rule_planner_reads_emotional_arc():
 def test_story_brief_is_not_mistaken_for_vertical():
     plan = RulePlanner().plan("tell it as a story", ANALYSIS)[0]
     assert plan.reframe.aspect == "original" and plan.color_script
+
+
+def test_rules_title_phrasings_and_revision():
+    from cutsmith.planner import RulePlanner
+    from cutsmith.plan import EditPlan, Look, Reframe
+    a = {"duration": 12.0, "has_audio": True, "color": {}}
+    r = RulePlanner()
+    for q in ['ADD TITLE AT THE START "WINTER"', 'title "WINTER"', "title 'WINTER'", "add a caption “WINTER”"]:
+        assert [t.text for t in r.plan(q, a)[0].text_overlays] == ["WINTER"], q
+    end = r.plan('put the text "THE END" at the end', a)[0].text_overlays[0]
+    assert end.start > 6
+    cur = EditPlan(title="Moody", rationale="", reframe=Reframe(aspect="9:16"), look=Look(base_look="noir", grain=0.3))
+    rev = r.plan('ADD TITLE AT THE START "WINTER"', a, current=cur)[0]
+    assert rev.reframe.aspect == "9:16" and rev.look.base_look == "noir" and rev.look.grain == 0.3
+    assert [t.text for t in rev.text_overlays] == ["WINTER"]

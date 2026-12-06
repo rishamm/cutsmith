@@ -197,6 +197,14 @@ def _render_version(jid: str, d: Path, vdir: Path, plan: EditPlan, analysis: dic
     return summary
 
 
+UNCHANGED = "unchanged: the planner found nothing to change for this request"
+
+
+def _same_edit(a: dict, b: dict) -> bool:
+    strip = lambda x: {k: v for k, v in x.items() if k not in ("title", "rationale")}
+    return strip(a) == strip(EditPlan.model_validate(b).model_dump())
+
+
 def _edit_job(jid: str, pid: str, prompt: str, planner_spec: str | None, variants: int, parent: int | None):
     d = project_dir(pid)
     analysis = _read(d / "analysis.json")
@@ -205,16 +213,19 @@ def _edit_job(jid: str, pid: str, prompt: str, planner_spec: str | None, variant
     planner = load_planner(planner_spec or None)
     name = planner_name(planner)
 
-    brief = prompt
+    brief, prev = prompt, None
     if parent:  # follow-up instruction: give the planner the current plan to revise
         prev = _read(d / "versions" / str(parent) / "plan.json")
-        if prev:
+        if prev and not getattr(planner, "supports_current", False):
             brief = (f"{prompt}\n\nThis is a revision. Start from the current plan below, change only what "
                      f"the instruction asks, and keep everything else.\nCURRENT PLAN:\n{json.dumps(prev)}")
 
     _set(jid, message=f"Planning with {name}")
     t0 = time.time()
-    raw = planner.plan(brief, analysis, variants, load_presets())
+    if prev and getattr(planner, "supports_current", False):
+        raw = planner.plan(prompt, analysis, variants, load_presets(), current=EditPlan.model_validate(prev))
+    else:
+        raw = planner.plan(brief, analysis, variants, load_presets())
     t_plan = time.time() - t0
     usage = getattr(planner, "last_usage", {}) or {}
 
@@ -225,6 +236,8 @@ def _edit_job(jid: str, pid: str, prompt: str, planner_spec: str | None, variant
         except PlanRejected as exc:
             all_warns.append([f"rejected: {exc}"])
             continue
+        if prev and _same_edit(plan.model_dump(), prev):
+            warns.append(UNCHANGED)
         vdir = next_version(d)
         _write(vdir / "plan.json", plan.model_dump())
         _write(vdir / "version.json", {"title": plan.title, "rationale": plan.rationale, "prompt": prompt,

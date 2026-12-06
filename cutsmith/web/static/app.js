@@ -223,7 +223,9 @@ function renderVersions() {
     const fb = v.feedback ? `<span class="tag">${v.feedback === "accepted" ? "Good" : "Bad"}</span>` : "";
     const cost = v.usage?.cost_usd ? ` · $${v.usage.cost_usd}` : "";
     const out = v.preview ? ` · ${fmt(v.preview.output_sec)} · ${v.preview.size}` : "";
-    const warn = v.warnings?.length ? `<div class="warn">${v.warnings.length} fix${v.warnings.length > 1 ? "es" : ""} applied by checker</div>` : "";
+    const fixes = (v.warnings || []).filter((w) => !w.startsWith("unchanged"));
+    const warn = (fixes.length ? `<div class="warn">${fixes.length} fix${fixes.length > 1 ? "es" : ""} applied by checker</div>` : "")
+      + (fixes.length < (v.warnings || []).length ? `<div class="warn">No changes from the previous version</div>` : "");
     return `<div class="vcard ${S.selected === v.n ? "on" : ""}" data-n="${v.n}">
       <div class="t"><span>v${v.n} · ${esc(v.title)}</span>${fb}</div>
       <div class="meta">${esc(v.planner)}${out}${cost}${v.files["export.mp4"] ? " · exported" : ""}</div>
@@ -328,7 +330,10 @@ async function sendEdit() {
     const res = await waitJob(job, "Planning the edit");
     S.saved = snapshot();
     await openProject(S.project.id, res.versions[0]);
-    toast(`Created ${res.versions.map((n) => "v" + n).join(", ")}`);
+    const same = res.versions.filter((n) => S.versions.find((v) => v.n === n)?.warnings?.some((w) => w.startsWith("unchanged")));
+    if (same.length === res.versions.length)
+      toast(`Nothing changed: the planner didn't understand this request. Put text in quotes (title "WINTER"), or edit on the timeline.`, true);
+    else toast(`Created ${res.versions.map((n) => "v" + n).join(", ")}`);
   } catch (e) { toast(e.message, true); }
 }
 
