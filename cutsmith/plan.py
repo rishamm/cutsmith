@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field
+import re
+
+from pydantic import BaseModel, Field, field_validator
 
 LookName = Literal[
     "none", "natural", "teal_orange", "warm_film", "cool_cinematic", "bleach_bypass",
@@ -17,6 +19,24 @@ LookName = Literal[
 ]
 Aspect = Literal["original", "16:9", "9:16", "1:1", "4:5"]
 Position = Literal["top", "center", "bottom", "lower_third"]
+
+COLOR_NAMES = {
+    "white": "#ffffff", "black": "#000000", "red": "#ef4444", "yellow": "#facc15", "orange": "#f97316",
+    "green": "#22c55e", "blue": "#3b82f6", "purple": "#a855f7", "violet": "#8b5cf6", "pink": "#ec4899",
+    "cyan": "#22d3ee", "teal": "#14b8a6", "gold": "#eab308", "grey": "#9ca3af", "gray": "#9ca3af",
+    "brown": "#92400e", "lime": "#84cc16", "magenta": "#d946ef", "navy": "#1e3a8a", "silver": "#d1d5db",
+}
+
+
+def to_hex(value, default="#ffffff") -> str:
+    """'red', '#f00', '#FF0000' or 'ff0000' -> '#ff0000'. Anything else -> default."""
+    v = str(value or "").strip().lower()
+    if v in COLOR_NAMES:
+        return COLOR_NAMES[v]
+    v = v.lstrip("#")
+    if re.fullmatch(r"[0-9a-f]{3}", v):
+        v = "".join(c * 2 for c in v)
+    return f"#{v}" if re.fullmatch(r"[0-9a-f]{6}", v) else default
 
 
 class Segment(BaseModel):
@@ -78,6 +98,12 @@ class TextOverlay(BaseModel):
     position: Position = "bottom"
     size: float = Field(0.06, description="Font size as fraction of frame height")
     box: bool = Field(True, description="Draw a translucent box behind text")
+    color: str = Field("#ffffff", description="Text color as hex, e.g. '#ffffff' white, '#ef4444' red")
+
+    @field_validator("color", mode="before")
+    @classmethod
+    def _color(cls, v):
+        return to_hex(v)
 
 
 class Transitions(BaseModel):

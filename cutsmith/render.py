@@ -212,7 +212,7 @@ def build_command(plan: EditPlan, src: Path, out: Path, workdir: Path, analysis:
         tf.write_text(text)
         ypos = {"top": "h*0.08", "center": "(h-text_h)/2", "bottom": "h*0.85-text_h",
                 "lower_third": "h*0.72"}[t.position]
-        draw = (f"drawtext=textfile={tf}:fontsize={px}:line_spacing={px // 5}:fontcolor=white:"
+        draw = (f"drawtext=textfile={tf}:fontsize={px}:line_spacing={px // 5}:fontcolor=0x{t.color.lstrip('#')}:"
                 f"x=(w-text_w)/2:y={ypos}:enable='between(t,{t.start},{t.end})'")
         if font:
             draw += f":fontfile={font}"

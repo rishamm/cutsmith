@@ -326,6 +326,13 @@ async function sendEdit() {
   const prompt = $("prompt").value.trim();
   if (!S.project) return toast("Upload a video first.", true);
   if (!prompt) return toast("Describe the edit you want first.", true);
+  // Simple requests ("make the text red", "vertical", "2x speed") are applied instantly to the timeline, no AI.
+  if (S.draft && ($("revise").checked || !S.versions.length)) {
+    try {
+      const q = await json("/api/quick", { prompt, plan: S.draft, duration: total() });
+      if (q.ok) return applyQuick(q);
+    } catch { /* fall through to the AI */ }
+  }
   if (isDirty() && !confirm("The AI works from the last rendered version, so your unsaved timeline changes will be dropped. Continue?")) return;
   const choice = S.planners.find((p) => p.spec === $("planner").value);
   if (choice && choice.ready === false) {
@@ -346,6 +353,17 @@ async function sendEdit() {
       toast(`Created ${res.versions.map((n) => "v" + n).join(", ")}${note ? ". " + note.slice(6, 7).toUpperCase() + note.slice(7) : ""}`, false);
     }
   } catch (e) { plannerError(e.message); }
+}
+
+function applyQuick(q) {
+  const pausesChanged = q.plan.silence_removal.enabled !== S.draft.silence_removal.enabled || q.plan.max_duration !== S.draft.max_duration;
+  edit(() => {
+    const { title, rationale, keep_segments } = S.draft;
+    S.draft = { ...q.plan, title, rationale, keep_segments };
+    if (pausesChanged) { S.clips = S.bounds.map(([s, e]) => ({ s, e })); S.cutsChanged = false; }
+    if (S.textSel != null && S.textSel >= S.draft.text_overlays.length) S.textSel = S.draft.text_overlays.length ? 0 : null;
+  });
+  toast(`Done: ${q.changes.join(", ")}. ${pausesChanged ? "Render to see the new cut." : "Click Render changes to save it."}`);
 }
 
 // Key, limit and planner problems get a dialog with a way to fix them; anything else is a toast.
@@ -641,6 +659,8 @@ function buildPanels() {
   $("tx_end").onchange = tx("end", (v) => clamp(+v, 0.2, total()));
   $("tx_size").oninput = tx("size", Number);
   $("tx_box").onchange = (e) => edit(() => (S.draft.text_overlays[S.textSel].box = e.target.checked));
+  $("tx_color").oninput = tx("color");
+  $("tx_swatches").querySelectorAll("button").forEach((b) => (b.onclick = () => edit(() => { const t = S.draft.text_overlays[S.textSel]; if (t) t.color = b.dataset.c; })));
   $("tx_pos").querySelectorAll("button").forEach((b) => (b.onclick = () => edit(() => (S.draft.text_overlays[S.textSel].position = b.dataset.v))));
   $("delText").onclick = () => { S.sel = { kind: "text", i: S.textSel }; deleteSelected(); };
 }
@@ -659,7 +679,7 @@ function addText() {
   if (!S.draft) return;
   const T = total(), start = Math.min(S.T, Math.max(0, T - 1));
   edit(() => {
-    S.draft.text_overlays.push({ text: "Your text", start: +start.toFixed(2), end: +Math.min(T, start + 3).toFixed(2), position: "center", size: 0.07, box: true });
+    S.draft.text_overlays.push({ text: "Your text", start: +start.toFixed(2), end: +Math.min(T, start + 3).toFixed(2), position: "center", size: 0.07, box: true, color: "#ffffff" });
     S.textSel = S.draft.text_overlays.length - 1; S.sel = { kind: "text", i: S.textSel };
   });
   openTool("text");
@@ -713,6 +733,8 @@ function syncPanels() {
   $("textEdit").hidden = !t;
   if (t) {
     setv("tx_text", t.text); setv("tx_start", t.start); setv("tx_end", t.end); setv("tx_size", t.size, "tx_size_o"); $("tx_box").checked = t.box;
+    $("tx_color").value = t.color || "#ffffff";
+    $("tx_swatches").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.c === (t.color || "#ffffff")));
     $("tx_pos").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === t.position));
   }
 }
@@ -739,7 +761,7 @@ const POS = { top: "top:8%", center: "top:50%;transform:translate(-50%,-50%)", l
 function renderTexts() {
   if (!S.draft) return;
   $("texts").innerHTML = S.draft.text_overlays.map((t, i) => `<div data-i="${i}" class="${t.box ? "box" : ""} ${S.textSel === i ? "sel" : ""}"
-    style="${POS[t.position] || POS.bottom};font-size:${t.size * 100}cqh">${esc(t.text)}</div>`).join("");
+    style="${POS[t.position] || POS.bottom};font-size:${t.size * 100}cqh;color:${esc(t.color || "#ffffff")}">${esc(t.text)}</div>`).join("");
   S.textEls = [...$("texts").children];
 }
 

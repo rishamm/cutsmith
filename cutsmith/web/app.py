@@ -638,6 +638,28 @@ def test_settings(req: SettingsTest):
     raise HTTPException(400, "unknown service")
 
 
+class QuickRequest(BaseModel):
+    prompt: str
+    plan: dict
+    duration: float = 60.0
+
+
+@app.post("/api/quick")
+def quick(req: QuickRequest):
+    """Simple instructions ("make the text red", "vertical", "2x speed") applied instantly, no AI.
+    ok=false means the request needs the AI planner."""
+    from ..quick import quick_edit
+    try:
+        plan = EditPlan.model_validate(req.plan)
+    except Exception:
+        return {"ok": False}
+    res = quick_edit(req.prompt, plan, req.duration)
+    if not res:
+        return {"ok": False}
+    new, changes = res
+    return {"ok": True, "plan": new.model_dump(), "changes": changes}
+
+
 class LutRequest(BaseModel):
     look: dict
     project: str | None = None

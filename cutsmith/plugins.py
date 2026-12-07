@@ -193,6 +193,18 @@ def gemini_key() -> str | None:
     return os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
 
 
+_GEMINI_MODEL: dict[str, str] = {}      # endpoint -> picked model, so the model list is fetched once
+
+
+def _gemini_thinking(model: str) -> dict | None:
+    """Turn reasoning down: an edit plan doesn't need it, and it's most of the wait."""
+    if re.search(r"gemini-2\.5-flash", model):
+        return {"thinkingBudget": 0}
+    if re.search(r"gemini-[3-9]", model):
+        return {"thinkingLevel": "low"}
+    return None
+
+
 class GeminiPlanner:
     """Google Gemini through the Gemini API, with a key from Google AI Studio (aistudio.google.com).
     The free tier has rate limits but no cost. Set GEMINI_API_KEY (or GOOGLE_API_KEY).
@@ -206,8 +218,13 @@ class GeminiPlanner:
             raise RuntimeError("No Gemini key: create one at aistudio.google.com and set GEMINI_API_KEY")
         self.base = (os.environ.get("CUTSMITH_GEMINI_URL") or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
         self.timeout = timeout
-        self.model = model or self._pick_model()
+        if not model:
+            if self.base not in _GEMINI_MODEL:
+                _GEMINI_MODEL[self.base] = self._pick_model()
+            model = _GEMINI_MODEL[self.base]
+        self.model = model
         self.name = f"gemini:{self.model}"
+        self.supports_current = True
         self.last_usage: dict = {}
 
     def _call(self, method: str, path: str, body: dict | None = None) -> dict:
@@ -247,24 +264,46 @@ class GeminiPlanner:
                 [n for n in names if "flash" in n and not re.search(r"lite|image|tts|live|audio|thinking", n)]
         return max(flash, key=version) if flash else self.FALLBACK_MODEL
 
-    def plan(self, prompt, analysis, variants=1, presets=None):
+    def plan(self, prompt, analysis, variants=1, presets=None, current=None):
         from .planner import SYSTEM_PROMPT, _brief
         schema = PlanSet.model_json_schema()
-        brief = _brief(prompt, analysis, variants, presets or {})
+        if current is not None:
+            # A revision: a short brief (the current plan + the essentials of the footage) is much faster
+            # than re-sending the whole analysis and planning from scratch.
+            facts = {k: analysis.get(k) for k in ("duration", "width", "height", "has_audio", "loudness_lufs",
+                                                  "silence_total_sec", "color")}
+            brief = (f"REVISION REQUEST:\n{prompt}\n\nCURRENT PLAN (JSON):\n{current.model_dump_json()}\n\n"
+                     f"FOOTAGE: {json.dumps(facts)}\n\n"
+                     f"Return exactly {variants} plan(s): the current plan with ONLY the requested change applied. "
+                     "Copy every other field unchanged.")
+        else:
+            brief = _brief(prompt, analysis, variants, presets or {})
+        gen = {"temperature": 0.2 if current is not None else 0.7, "responseMimeType": "application/json",
+               "responseJsonSchema": schema}
+        thinking = _gemini_thinking(self.model)
+        if thinking:
+            gen["thinkingConfig"] = thinking
         body = {
             "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
             "contents": [{"role": "user", "parts": [{"text": brief}]}],
-            "generationConfig": {"temperature": 0.7, "responseMimeType": "application/json",
-                                 "responseJsonSchema": schema},
+            "generationConfig": gen,
         }
         path = f"models/{self.model}:generateContent"
+        data = None
         try:
             data = self._call("POST", path, body)
         except GeminiHTTPError as exc:
             if exc.code != 400:
                 raise RuntimeError(f"Gemini error {exc.code}: {exc.detail}") from exc
+            if "thinking" in exc.detail.lower() and gen.pop("thinkingConfig", None) is not None:
+                try:                                          # this model doesn't take the thinking setting
+                    data = self._call("POST", path, body)
+                except GeminiHTTPError as exc2:
+                    if exc2.code != 400:
+                        raise RuntimeError(f"Gemini error {exc2.code}: {exc2.detail}") from exc2
+        if data is None:
             # Older models/APIs reject a full JSON schema: describe it in the prompt instead.
-            body["generationConfig"].pop("responseJsonSchema")
+            gen.pop("responseJsonSchema", None)
             body["contents"][0]["parts"][0]["text"] = (
                 f"{brief}\n\nAnswer with JSON only, matching this JSON schema:\n{json.dumps(schema)}")
             try:
