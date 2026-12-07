@@ -46,16 +46,22 @@ const defaultLook = () => ({ base_look: "none", intensity: 1, auto_balance: true
   fade: 0, vignette: 0, grain: 0 });
 const defaultPlan = () => ({ title: "Manual edit", rationale: "Edited by hand in the timeline editor.", keep_segments: [],
   silence_removal: { enabled: false, min_silence_sec: 0.6, padding_sec: 0.12, threshold_db: -35 }, speed: 1,
-  reframe: { aspect: "original", focus_x: 0.5, focus_y: 0.5 }, look: defaultLook(), color_script: [], text_overlays: [],
-  transitions: { fade_in: 0, fade_out: 0 }, audio: { normalize: false, target_lufs: -14, mute: false }, max_duration: null });
+  reframe: { aspect: "original", mode: "crop", focus_x: 0.5, focus_y: 0.5 }, look: defaultLook(), color_script: [], text_overlays: [],
+  transitions: { fade_in: 0, fade_out: 0 }, audio: { normalize: false, target_lufs: -14, mute: false, volume: 1, denoise: false, enhance_voice: false },
+  max_duration: null, captions: { enabled: false, position: "bottom", size: 0.055, color: "#ffffff", outline: true, box: false, max_words: 5, uppercase: false },
+  images: [], effects: { zoom: 1, flip: false, sharpen: 0, stabilize: false }, music: { file: null, volume: 0.25, duck: true, fade_out: 2 } });
 const normalize = (p) => { const d = defaultPlan(); return { ...d, ...p, look: { ...d.look, ...p.look },
-  reframe: { ...d.reframe, ...p.reframe }, transitions: { ...d.transitions, ...p.transitions }, audio: { ...d.audio, ...p.audio },
-  silence_removal: { ...d.silence_removal, ...p.silence_removal } }; };
+  transitions: { ...d.transitions, ...p.transitions }, audio: { ...d.audio, ...p.audio },
+  silence_removal: { ...d.silence_removal, ...p.silence_removal }, captions: { ...d.captions, ...p.captions },
+  effects: { ...d.effects, ...p.effects }, music: { ...d.music, ...p.music }, images: p.images || [],
+  reframe: { ...d.reframe, ...p.reframe, mode: p.reframe?.mode || "crop" },
+  text_overlays: (p.text_overlays || []).map((t) => ({ color: "#ffffff", font: "sans", outline: false, animation: "none", ...t })) }; };
 
 const S = {
   project: null, versions: [], selected: null, base: null, draft: null, clips: [], bounds: [], pmap: [[0, 0, 0]],
   cutsChanged: false, saved: "", undo: [], redo: [], sel: null, textSel: null, mode: "edit", T: 0, pps: 40,
-  busy: 0, compare: false, tool: "ai", scrubbing: false, planners: [], settings: null,
+  busy: 0, compare: false, tool: "ai", scrubbing: false, planners: [], settings: null, assets: [], imgSel: null,
+  exportOpts: { format: "mp4", height: null, fps: null, quality: "standard" },
 };
 const video = $("video"), canvas = $("canvas");
 const svg = (d, w = 18) => `<svg viewBox="0 0 24 24" width="${w}" height="${w}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
@@ -71,9 +77,16 @@ function busy(on, text = "") {
   S.busy += on ? 1 : -1;
   $("status").hidden = S.busy <= 0;
   if (text) $("statusText").textContent = text;
-  for (const id of ["send", "renderBtn", "exportGo"]) $(id).disabled = S.busy > 0;
+  for (const id of ["renderBtn", "exportGo"]) $(id).disabled = S.busy > 0;
+  const aiRunning = !!S.job?.ai;
+  $("send").disabled = S.busy > 0 && !aiRunning;           // while the AI works, Generate becomes Stop
+  $("send").textContent = aiRunning ? "Stop" : "Generate";
+  $("send").classList.toggle("stopping", aiRunning);
 }
-async function waitJob(jid, label) {
+async function waitJob(jid, label, { ai = false, stoppable = true } = {}) {
+  const prev = S.job;
+  S.job = { id: jid, ai };
+  $("stopBtn").hidden = !stoppable; $("stopBtn").disabled = false;
   busy(true, label);
   try {
     for (;;) {
@@ -81,10 +94,18 @@ async function waitJob(jid, label) {
       if (j.message) $("statusText").textContent = j.message;
       if (j.status === "done") return j.result;
       if (j.status === "error") throw new Error(j.error);
-      await new Promise((r) => setTimeout(r, 700));
+      if (j.status === "cancelled") { const e = new Error("Stopped"); e.cancelled = true; throw e; }
+      await new Promise((r) => setTimeout(r, S.job?.stopping ? 250 : 700));
     }
-  } finally { busy(false); }
+  } finally { S.job = prev; $("stopBtn").hidden = true; busy(false); }
 }
+async function stopJob() {
+  if (!S.job || S.job.stopping) return;
+  S.job.stopping = true;
+  $("stopBtn").disabled = true; $("statusText").textContent = "Stopping…";
+  try { await json(`/api/jobs/${S.job.id}/cancel`, {}); } catch (e) { toast(e.message, true); }
+}
+const stopped = (e) => e?.cancelled && (toast("Stopped. Nothing was changed."), true);
 
 // ------------------------------------------------------------ time model
 // Source seconds -> proxy seconds (the proxy is the rendered cut at 1x, uncropped, ungraded).
@@ -189,7 +210,7 @@ async function upload(file) {
   try { res = await uploadChunked(file); } catch (e) { busy(false); return toast(e.message, true); }
   busy(false);
   await loadProjects();
-  try { await waitJob(res.job, "Analyzing footage"); await openProject(res.id); openTool("ai"); $("prompt").focus(); toast("Ready. Describe your edit, or edit on the timeline."); }
+  try { await waitJob(res.job, "Analyzing footage", { stoppable: false }); await openProject(res.id); openTool("ai"); $("prompt").focus(); toast("Ready. Describe your edit, or edit on the timeline."); }
   catch (e) { toast(e.message, true); }
 }
 
@@ -202,6 +223,7 @@ async function openProject(id, selectN = null) {
   loadProjects();
   if (!p.analysis) { toast("This video is still being analyzed."); return; }
   $("empty").hidden = true; $("frame").hidden = false;
+  await loadAssets();
   const pick = selectN ?? (p.versions.length ? p.versions[p.versions.length - 1].n : null);
   await loadVersion(pick);
 }
@@ -318,7 +340,7 @@ async function renderChanges() {
     await openProject(S.project.id, res.versions[0]);
     toast(`Saved as v${res.versions[0]}`);
     return res.versions[0];
-  } catch (e) { toast(e.message, true); }
+  } catch (e) { if (!stopped(e)) toast(e.message, true); }
 }
 
 // ------------------------------------------------------------ AI edit
@@ -330,7 +352,15 @@ async function sendEdit() {
   if (S.draft && ($("revise").checked || !S.versions.length)) {
     try {
       const q = await json("/api/quick", { prompt, plan: S.draft, duration: total() });
-      if (q.ok) return applyQuick(q);
+      if (q.ok) {
+        applyQuick(q);
+        if (S.draft.captions.enabled && !transcriptWords().length) generateCaptions();
+        return;
+      }
+      if (q.needs === "music" && !S.assets.some((a) => a.kind === "audio")) {
+        openTool("audio"); $("musicDrop").scrollIntoView({ block: "center" });
+        return toast("Upload a music track here first, then ask again (or pick it in Track).", true);
+      }
     } catch { /* fall through to the AI */ }
   }
   if (isDirty() && !confirm("The AI works from the last rendered version, so your unsaved timeline changes will be dropped. Continue?")) return;
@@ -342,7 +372,7 @@ async function sendEdit() {
   const body = { prompt, planner: $("planner").value || null, variants: +$("variants").value, parent: $("revise").checked ? S.selected : null };
   try {
     const { job } = await json(`/api/projects/${S.project.id}/edit`, body);
-    const res = await waitJob(job, "Planning the edit");
+    const res = await waitJob(job, "Planning the edit", { ai: true });
     S.saved = snapshot();
     await openProject(S.project.id, res.versions[0]);
     const same = res.versions.filter((n) => S.versions.find((v) => v.n === n)?.warnings?.some((w) => w.startsWith("unchanged")));
@@ -352,7 +382,7 @@ async function sendEdit() {
       const note = S.versions.find((v) => v.n === res.versions[0])?.warnings?.find((w) => w.startsWith("note: "));
       toast(`Created ${res.versions.map((n) => "v" + n).join(", ")}${note ? ". " + note.slice(6, 7).toUpperCase() + note.slice(7) : ""}`, false);
     }
-  } catch (e) { plannerError(e.message); }
+  } catch (e) { if (!stopped(e)) plannerError(e.message); }
 }
 
 function applyQuick(q) {
@@ -638,7 +668,6 @@ function buildPanels() {
   bind("fade_in", () => [S.draft.transitions, "fade_in"], "fi", (v) => v.toFixed(1) + "s");
   bind("fade_out", () => [S.draft.transitions, "fade_out"], "fo", (v) => v.toFixed(1) + "s");
   bind("sr_min", () => [S.draft.silence_removal, "min_silence_sec"], "srm", (v) => v.toFixed(2) + "s");
-  S.binds = bind.list;
 
   $("speedPresets").innerHTML = [0.5, 0.75, 1, 1.25, 1.5, 2].map((v) => `<button data-sp="${v}">${v}×</button>`).join("");
   $("speedPresets").querySelectorAll("button").forEach((b) => (b.onclick = () => setSpeed(+b.dataset.sp)));
@@ -651,6 +680,52 @@ function buildPanels() {
     edit(() => { S.draft.silence_removal.enabled = e.target.checked; S.clips = S.bounds.map(([s, en]) => ({ s, e: en })); S.cutsChanged = false; });
     toast(e.target.checked ? "Pauses will be cut when you render." : "Pause removal off. Render to see the full takes.");
   };
+
+  bind("cap_size", () => [S.draft.captions, "size"], "cs", (v) => v.toFixed(3));
+  bind("cap_words", () => [S.draft.captions, "max_words"], "cw", (v) => String(v));
+  bind("fx_zoom", () => [S.draft.effects, "zoom"], "zm", (v) => v.toFixed(2) + "×");
+  bind("fx_sharpen", () => [S.draft.effects, "sharpen"], "sh");
+  bind("a_vol", () => [S.draft.audio, "volume"], "av", (v) => Math.round(v * 100) + "%");
+  bind("mu_vol", () => [S.draft.music, "volume"], "mv", (v) => Math.round(v * 100) + "%");
+  bind("im_size", () => [S.draft.images[S.imgSel] || {}, "size"], "is" + S.imgSel);
+  bind("im_opacity", () => [S.draft.images[S.imgSel] || {}, "opacity"], "io" + S.imgSel);
+  S.binds = bind.list;
+  const chk = (id, path) => ($(id).onchange = (e) => edit(() => { const [o, k] = path(); o[k] = e.target.checked; }));
+  const seg = (id, path) => $(id).querySelectorAll("button").forEach((b) => (b.onclick = () => edit(() => { const [o, k] = path(); if (o) o[k] = b.dataset.v; })));
+  const swatches = (id, path) => $(id).querySelectorAll("button").forEach((b) => (b.onclick = () => edit(() => { const [o, k] = path(); if (o) o[k] = b.dataset.c; })));
+  // captions
+  chk("cap_on", () => [S.draft.captions, "enabled"]); chk("cap_outline", () => [S.draft.captions, "outline"]);
+  chk("cap_box", () => [S.draft.captions, "box"]); chk("cap_upper", () => [S.draft.captions, "uppercase"]);
+  seg("cap_pos", () => [S.draft.captions, "position"]);
+  swatches("cap_swatches", () => [S.draft.captions, "color"]);
+  $("cap_color").oninput = (e) => edit(() => (S.draft.captions.color = e.target.value), "capc");
+  $("capGen").onclick = generateCaptions;
+  // format and picture
+  seg("rf_mode", () => [S.draft.reframe, "mode"]);
+  chk("fx_flip", () => [S.draft.effects, "flip"]); chk("fx_stab", () => [S.draft.effects, "stabilize"]);
+  // voice and music
+  chk("a_denoise", () => [S.draft.audio, "denoise"]); chk("a_enhance", () => [S.draft.audio, "enhance_voice"]);
+  chk("mu_duck", () => [S.draft.music, "duck"]);
+  $("mu_file").onchange = (e) => edit(() => (S.draft.music.file = e.target.value || null));
+  $("musicInput").onchange = async (e) => { const f = e.target.files[0]; e.target.value = ""; const a = await uploadAsset(f); if (a) edit(() => (S.draft.music.file = a.name)); };
+  // logos
+  $("imgInput").onchange = async (e) => {
+    const f = e.target.files[0]; e.target.value = "";
+    const a = await uploadAsset(f);
+    if (a) edit(() => { S.draft.images.push({ file: a.name, position: "top_right", size: 0.18, opacity: 1, start: 0, end: null }); S.imgSel = S.draft.images.length - 1; });
+  };
+  seg("im_pos", () => [S.draft.images[S.imgSel], "position"]);
+  $("delImg").onclick = () => edit(() => { S.draft.images.splice(S.imgSel, 1); S.imgSel = S.draft.images.length ? 0 : null; });
+  for (const id of ["imgDrop", "musicDrop"]) {
+    const d = $(id), input = d.querySelector("input");
+    d.ondragover = (e) => { e.preventDefault(); d.classList.add("over"); };
+    d.ondragleave = () => d.classList.remove("over");
+    d.ondrop = (e) => { e.preventDefault(); d.classList.remove("over"); const f = e.dataTransfer.files[0]; if (f) { const dt = new DataTransfer(); dt.items.add(f); input.files = dt.files; input.onchange({ target: input }); } };
+  }
+  // text style
+  seg("tx_font", () => [S.draft.text_overlays[S.textSel], "font"]);
+  chk("tx_outline", () => [S.draft.text_overlays[S.textSel] || {}, "outline"]);
+  $("tx_anim").onchange = (e) => edit(() => { const t = S.draft.text_overlays[S.textSel]; if (t) t.animation = e.target.value; });
 
   $("addText").onclick = $("tlText").onclick = addText;
   const tx = (f, conv = (v) => v) => (e) => edit(() => { const t = S.draft.text_overlays[S.textSel]; if (t) t[f] = conv(e.target.value); }, "tx." + f + S.textSel);
@@ -679,7 +754,7 @@ function addText() {
   if (!S.draft) return;
   const T = total(), start = Math.min(S.T, Math.max(0, T - 1));
   edit(() => {
-    S.draft.text_overlays.push({ text: "Your text", start: +start.toFixed(2), end: +Math.min(T, start + 3).toFixed(2), position: "center", size: 0.07, box: true, color: "#ffffff" });
+    S.draft.text_overlays.push({ text: "Your text", start: +start.toFixed(2), end: +Math.min(T, start + 3).toFixed(2), position: "center", size: 0.07, box: true, color: "#ffffff", font: "sans", outline: false, animation: "none" });
     S.textSel = S.draft.text_overlays.length - 1; S.sel = { kind: "text", i: S.textSel };
   });
   openTool("text");
@@ -702,7 +777,34 @@ function syncPanels() {
   const setv = (id, v, out) => { if ($(id) !== act) $(id).value = v; if (out) $(out).textContent = typeof v === "number" ? v.toFixed(2) : v; };
   document.querySelectorAll("#looks button").forEach((b) => b.classList.toggle("on", b.dataset.look === d.look.base_look));
   SLIDERS.forEach(([f]) => setv("g_" + f, d.look[f], "o_" + f));
-  for (const [id, path, f] of S.binds) { const [o, k] = path(); if ($(id) !== act) $(id).value = o[k]; $(id + "_o").textContent = f(+o[k]); }
+  for (const [id, path, f] of S.binds) { const [o, k] = path(); if (o?.[k] == null) continue; if ($(id) !== act) $(id).value = o[k]; $(id + "_o").textContent = f(+o[k]); }
+  const on = (id, v) => $(id).querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === v || b.dataset.c === v));
+  // captions
+  const cap = d.captions, words = transcriptWords();
+  $("capBody").hidden = !words.length;
+  $("capGen").textContent = words.length ? "Regenerate captions" : "Generate captions";
+  $("capGen").className = words.length ? "small" : "primary wide";
+  $("capStatus").textContent = words.length ? `Transcript: ${words.length} words. Captions follow your cuts automatically.`
+    : "Subtitles made from the speech. They follow your cuts automatically.";
+  $("cap_on").checked = cap.enabled; $("cap_outline").checked = cap.outline; $("cap_box").checked = cap.box; $("cap_upper").checked = cap.uppercase;
+  on("cap_pos", cap.position); on("cap_swatches", cap.color); if ($("cap_color") !== act) $("cap_color").value = cap.color;
+  renderCapLines();
+  // format, picture, sound
+  on("rf_mode", d.reframe.mode); $("fitField").hidden = d.reframe.aspect === "original";
+  $("fx_flip").checked = d.effects.flip; $("fx_stab").checked = d.effects.stabilize;
+  $("a_denoise").checked = d.audio.denoise; $("a_enhance").checked = d.audio.enhance_voice; $("mu_duck").checked = d.music.duck;
+  const audios = S.assets.filter((a) => a.kind === "audio");
+  $("mu_file").innerHTML = `<option value="">No music</option>` + audios.map((a) => `<option value="${esc(a.name)}">${esc(a.name)}</option>`).join("");
+  $("mu_file").value = d.music.file || ""; $("muBody").hidden = !d.music.file;
+  // logos
+  if (S.imgSel != null && S.imgSel >= d.images.length) S.imgSel = d.images.length ? 0 : null;
+  $("imgList").innerHTML = d.images.map((im, i) => `<div class="item ${S.imgSel === i ? "on" : ""}" data-i="${i}">
+    <img src="${assetUrl(im.file)}" alt=""><span>${esc(im.file)}</span><small>${im.position.replace("_", " ")}</small></div>`).join("")
+    || `<p class="hint">No logo yet. Uploaded images are placed in a corner; move and size them here.</p>`;
+  $("imgList").querySelectorAll(".item").forEach((el) => (el.onclick = () => { S.imgSel = +el.dataset.i; refresh(); }));
+  const im = d.images[S.imgSel];
+  $("imgEdit").hidden = !im;
+  if (im) on("im_pos", im.position);
   document.querySelectorAll("#aspects button").forEach((b) => b.classList.toggle("on", b.dataset.ar === d.reframe.aspect));
   $("focus").hidden = d.reframe.aspect === "original";
   setv("speed", d.speed); $("speed_o").textContent = d.speed.toFixed(2) + "×";
@@ -736,33 +838,178 @@ function syncPanels() {
     $("tx_color").value = t.color || "#ffffff";
     $("tx_swatches").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.c === (t.color || "#ffffff")));
     $("tx_pos").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === t.position));
+    on("tx_font", t.font || "sans"); $("tx_outline").checked = !!t.outline; $("tx_anim").value = t.animation || "none";
   }
 }
 
-// ------------------------------------------------------------ preview: frame, text, WebGL grade
-function cropRect() {
-  const a = S.project.analysis, W = a.width, H = a.height, ar = ASPECTS[S.draft.reframe.aspect];
-  if (!ar) return { x: 0, y: 0, w: W, h: H, W, H };
-  let cw, ch;
-  if (W / H > ar) { cw = H * ar; ch = H; } else { cw = W; ch = W / ar; }
-  return { x: (W - cw) * S.draft.reframe.focus_x, y: (H - ch) * S.draft.reframe.focus_y, w: cw, h: ch, W, H };
+// ------------------------------------------------------------ assets, captions
+const assetUrl = (name) => `/api/projects/${S.project.id}/assets/${encodeURIComponent(name)}`;
+async function loadAssets() { S.assets = await json(`/api/projects/${S.project.id}/assets`).catch(() => []); }
+async function uploadAsset(file) {
+  if (!file || !S.project) return null;
+  const fd = new FormData(); fd.append("file", file);
+  busy(true, `Uploading ${file.name}`);
+  try {
+    const a = await api(`/api/projects/${S.project.id}/assets`, { method: "POST", body: fd }).then((r) => r.json());
+    await loadAssets();
+    toast(`${a.name} added.`);
+    return a;
+  } catch (e) { toast(e.message, true); return null; } finally { busy(false); }
 }
+const transcriptWords = () => S.project?.analysis?.transcript?.words || [];
+function captionLines(words, maxWords = 5, maxGap = 0.8) {   // same grouping as the renderer
+  const lines = []; let cur = [];
+  for (const w of words) {
+    if (cur.length && (cur.length >= maxWords || w.start - cur[cur.length - 1].end > maxGap || /[.!?]$/.test(cur[cur.length - 1].text))) { lines.push(cur); cur = []; }
+    cur.push(w);
+  }
+  if (cur.length) lines.push(cur);
+  return lines.map((l) => ({ start: l[0].start, end: l[l.length - 1].end, text: l.map((w) => w.text).join(" "), words: l }));
+}
+function srcCaptionLines() {
+  const words = transcriptWords(), key = words.length + ":" + S.draft.captions.max_words + ":" + (S.capRev || 0);
+  if (S.capKey !== key) { S.capKey = key; S.capCache = captionLines(words, S.draft.captions.max_words); }
+  return S.capCache;
+}
+function renderCapLines() {
+  const words = transcriptWords();
+  if (!words.length) { $("capLines").innerHTML = ""; return; }
+  const lines = captionLines(words, 10, 1.2), key = words.length + ":" + (S.capRev || 0);
+  if ($("capLines").dataset.key === key) return;            // don't redraw while someone is typing
+  $("capLines").dataset.key = key;
+  $("capLines").innerHTML = lines.map((l, i) => `<div data-i="${i}"><small>${tc(l.start).slice(0, 5)}</small><span contenteditable="true" spellcheck="true">${esc(l.text)}</span></div>`).join("");
+  $("capLines").querySelectorAll("div").forEach((row) => {
+    const l = lines[+row.dataset.i];
+    row.querySelector("small").onclick = () => seek(srcToDraft(l.start + 0.01));
+    const span = row.querySelector("span");
+    span.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); span.blur(); } };
+    span.onblur = () => { const txt = span.textContent.trim(); if (txt !== l.text) saveLine(l, txt); };
+  });
+}
+async function saveLine(line, text) {
+  // replace the words of this line, sharing its time by word length
+  const toks = text.split(/\s+/).filter(Boolean), all = transcriptWords();
+  const first = all.indexOf(line.words[0]), n = line.words.length;
+  const span = line.end - line.start, total = toks.reduce((a, t) => a + t.length + 1, 0) || 1;
+  let t = line.start;
+  const fresh = toks.map((tok) => { const d = span * (tok.length + 1) / total; const w = { start: +t.toFixed(3), end: +(t + d).toFixed(3), text: tok }; t += d; return w; });
+  all.splice(first, n, ...fresh);
+  S.capRev = (S.capRev || 0) + 1;
+  try { await api(`/api/projects/${S.project.id}/transcript`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ words: all }) }); }
+  catch (e) { toast(e.message, true); }
+  refresh();
+}
+async function generateCaptions() {
+  if (!S.project) return;
+  try {
+    const { job } = await json(`/api/projects/${S.project.id}/transcribe`, {});
+    const res = await waitJob(job, "Making captions");
+    const p = await json(`/api/projects/${S.project.id}`);
+    S.project.analysis = p.analysis; S.capRev = (S.capRev || 0) + 1;
+    if (S.draft && !S.draft.captions.enabled) edit(() => (S.draft.captions.enabled = true)); else refresh();
+    toast(`Captions ready: ${res.words} words.`);
+  } catch (e) { if (!stopped(e)) plannerError(e.message); }
+}
+
+// ------------------------------------------------------------ preview: frame, text, WebGL grade
+const isFit = () => !!ASPECTS[S.draft.reframe.aspect] && S.draft.reframe.mode !== "crop";
+function cropRect() {   // the part of the source shown (crop + zoom), like the renderer
+  const a = S.project.analysis, W = a.width, H = a.height, ar = ASPECTS[S.draft.reframe.aspect];
+  const z = clamp(S.draft.effects?.zoom || 1, 1, 3), fx = S.draft.reframe.focus_x, fy = S.draft.reframe.focus_y;
+  let cw = W, ch = H;
+  if (ar && S.draft.reframe.mode === "crop") { if (W / H > ar) { cw = H * ar; ch = H; } else { cw = W; ch = W / ar; } }
+  cw /= z; ch /= z;
+  return { x: (W - cw) * fx, y: (H - ch) * fy, w: cw, h: ch, W, H };
+}
+const frameAR = () => (isFit() ? ASPECTS[S.draft.reframe.aspect] : (() => { const c = cropRect(); return c.w / c.h; })());
 function layoutFrame() {
   if (!S.project?.analysis || !S.draft) return;
   const scr = $("screen"), sw = scr.clientWidth - 24, sh = scr.clientHeight - 24;
   let ar;
-  if (S.mode === "edit") { const c = cropRect(); ar = c.w / c.h; }
+  if (S.mode === "edit") ar = frameAR();
   else ar = video.videoWidth ? video.videoWidth / video.videoHeight : 16 / 9;
   let w = sw, h = w / ar;
   if (h > sh) { h = sh; w = h * ar; }
   $("frame").style.width = `${Math.floor(w)}px`; $("frame").style.height = `${Math.floor(h)}px`;
+  // whole frame on a background: the picture sits centred inside
+  const fit = S.mode === "edit" && isFit(), cs = canvas.style;
+  $("frame").classList.toggle("fit", fit);
+  $("bgcanvas").style.display = fit && S.draft.reframe.mode === "blur" ? "block" : "none";
+  if (fit) {
+    const c = cropRect(), car = c.w / c.h;
+    let iw = w, ih = w / car;
+    if (ih > h) { ih = h; iw = h * car; }
+    Object.assign(cs, { width: `${iw}px`, height: `${ih}px`, left: `${(w - iw) / 2}px`, top: `${(h - ih) / 2}px` });
+  } else Object.assign(cs, { width: "", height: "", left: "", top: "" });
+  const flip = S.mode === "edit" && S.draft.effects?.flip ? "scaleX(-1)" : "";
+  cs.transform = flip; $("bgcanvas").style.transform = flip;
+}
+const FONTS = { sans: "'DejaVu Sans',Arial,sans-serif", serif: "'DejaVu Serif',Georgia,serif", mono: "'DejaVu Sans Mono',Menlo,monospace" };
+const CAP_POS = { top: "top:8%", center: "top:50%;transform:translateY(-50%)", lower_third: "bottom:26%", bottom: "bottom:12%" };
+function drawCaptions() {
+  const cap = S.draft.captions, el = $("caps");
+  if (!cap.enabled || !transcriptWords().length || S.mode !== "edit") { if (el.innerHTML) el.innerHTML = ""; return; }
+  const { src } = draftToSrc(S.T), line = srcCaptionLines().find((l) => src >= l.start && src < l.end + 0.05);
+  const key = line ? line.start + JSON.stringify(cap) : "";
+  if (el.dataset.key === key) return;
+  el.dataset.key = key;
+  if (!line) { el.innerHTML = ""; return; }
+  const text = cap.uppercase ? line.text.toUpperCase() : line.text;
+  el.innerHTML = `<div style="${CAP_POS[cap.position]};font-size:${cap.size * 100}cqh;color:${esc(cap.color)}"><span class="${cap.outline && !cap.box ? "outline-text" : ""}" style="${cap.box ? "background:#00000099" : ""}">${esc(text)}</span></div>`;
+}
+let musicFile = null;
+function syncMusic() {
+  const a = $("music"), mu = S.draft.music, want = S.mode === "edit" && mu.file ? assetUrl(mu.file) : null;
+  if (want !== musicFile) { musicFile = want; if (want) a.src = want; else { a.pause(); a.removeAttribute("src"); } }
+  if (!want) return;
+  a.volume = clamp(mu.volume, 0, 1);
+  if (!video.paused) {
+    const t = a.duration ? S.T % a.duration : S.T;
+    if (Math.abs(a.currentTime - t) > 0.3) a.currentTime = t;
+    if (a.paused) a.play().catch(() => {});
+  } else if (!a.paused) a.pause();
+}
+function animateTexts() {
+  if (!S.textEls) return;
+  S.draft.text_overlays.forEach((t, i) => {
+    const el = S.textEls[i]; if (!el) return;
+    const vis = S.T >= t.start && S.T < t.end; el.hidden = !vis;
+    if (!vis) return;
+    const a = t.animation || "none", p = clamp((S.T - t.start) / 0.35, 0, 1), q = clamp((t.end - S.T) / 0.35, 0, 1);
+    el.style.opacity = a === "none" ? "" : Math.min(p, q);
+    let extra = "";
+    if (a === "slide_up") extra = ` translateY(${(1 - p) * 0.6}em)`;
+    if (a === "pop") extra = ` scale(${0.55 + 0.45 * clamp((S.T - t.start) / 0.22, 0, 1)})`;
+    el.style.transform = el.dataset.base + extra;
+  });
+  if (S.imgEls) S.draft.images.forEach((im, i) => { const el = S.imgEls[i]; if (el) el.hidden = !(S.T >= im.start && (im.end == null || S.T < im.end)); });
+}
+let bgctx = null;
+function drawBlurBg() {
+  if (S.mode !== "edit" || !isFit() || S.draft.reframe.mode !== "blur") return;
+  const bg = $("bgcanvas"), fr = $("frame");
+  const w = Math.max(32, Math.round(fr.clientWidth / 4)), h = Math.max(32, Math.round(fr.clientHeight / 4));
+  if (bg.width !== w || bg.height !== h) { bg.width = w; bg.height = h; bgctx = null; }
+  bgctx = bgctx || bg.getContext("2d");
+  if (!canvas.width) return;
+  const k = Math.max(w / canvas.width, h / canvas.height), dw = canvas.width * k, dh = canvas.height * k;
+  bgctx.filter = "blur(4px) brightness(0.9)";
+  bgctx.drawImage(canvas, (w - dw) / 2, (h - dh) / 2, dw, dh);
 }
 const POS = { top: "top:8%", center: "top:50%;transform:translate(-50%,-50%)", lower_third: "top:72%", bottom: "bottom:15%" };
 function renderTexts() {
   if (!S.draft) return;
-  $("texts").innerHTML = S.draft.text_overlays.map((t, i) => `<div data-i="${i}" class="${t.box ? "box" : ""} ${S.textSel === i ? "sel" : ""}"
-    style="${POS[t.position] || POS.bottom};font-size:${t.size * 100}cqh;color:${esc(t.color || "#ffffff")}">${esc(t.text)}</div>`).join("");
+  $("texts").innerHTML = S.draft.text_overlays.map((t, i) => `<div data-i="${i}" class="${t.box ? "box" : ""} ${t.outline ? "outline-text" : ""} ${S.textSel === i ? "sel" : ""}"
+    style="${POS[t.position] || POS.bottom};font-size:${t.size * 100}cqh;color:${esc(t.color || "#ffffff")};font-family:${FONTS[t.font] || FONTS.sans}">${esc(t.text)}</div>`).join("");
   S.textEls = [...$("texts").children];
+  S.textEls.forEach((el, i) => (el.dataset.base = (POS[S.draft.text_overlays[i].position] || "").includes("translate(-50%,-50%)") ? "translate(-50%,-50%)" : "translateX(-50%)"));
+  // logos
+  $("imgs").innerHTML = S.draft.images.map((im) => {
+    const m = 4, pos = { top_left: `left:${m}%;top:${m}%`, top_right: `right:${m}%;top:${m}%`, bottom_left: `left:${m}%;bottom:${m}%`,
+      bottom_right: `right:${m}%;bottom:${m}%`, center: "left:50%;top:50%;transform:translate(-50%,-50%)" }[im.position];
+    return `<img src="${assetUrl(im.file)}" style="${pos};width:${im.size * 100}%;opacity:${im.opacity}" alt="">`;
+  }).join("");
+  S.imgEls = [...$("imgs").children];
 }
 
 let gl, prog, vidTex, U = {};
@@ -895,7 +1142,8 @@ function setMode(mode, force = false) {
   const src = mode === "edit" ? S.proxySrc : `${vbase(S.selected)}/preview.mp4`;
   if (video.getAttribute("src") !== src) video.src = src;
   const live = mode === "edit" && initGL();
-  canvas.hidden = !live; video.hidden = live; $("texts").hidden = mode !== "edit";
+  canvas.hidden = !live; video.hidden = live;
+  for (const id of ["texts", "imgs", "caps"]) $(id).hidden = mode !== "edit";
   $("compare").hidden = mode !== "edit";
   video.addEventListener("loadeddata", () => { seek(Math.min(S.T, mode === "edit" ? total() : video.duration)); layoutFrame(); }, { once: true });
   refresh();
@@ -921,12 +1169,12 @@ function tick() {
         else S.T = loc.T;
       } else if (!S.scrubbing && loc.jump == null && !loc.end) S.T = Math.abs(loc.T - S.T) < 0.08 ? S.T : loc.T;
     }
-    drawGL();
-    if (S.textEls) S.draft.text_overlays.forEach((t, i) => { const el = S.textEls[i]; if (el) el.hidden = !(S.T >= t.start && S.T < t.end); });
+    drawGL(); drawBlurBg(); animateTexts(); drawCaptions();
   } else if (!video.seeking) {
     S.T = video.currentTime;
     if (video.ended) { S.playing = false; setPlayIcon(false); }
   }
+  syncMusic();
   showTime();
 }
 
@@ -941,28 +1189,38 @@ function openExport() {
     body = `<div class="kv"><span>Version</span><span>v${v.n} · ${esc(v.title)}</span>
       <span>Length</span><span>${pv.output_sec != null ? fmt(pv.output_sec) : "?"}</span>
       <span>Quality</span><span>Full resolution, H.264 MP4</span></div>`;
+    const o = S.exportOpts;
+    const sel = (id, opts, cur) => `<select id="${id}">${opts.map(([v, l]) => `<option value="${v}" ${String(v) === String(cur) ? "selected" : ""}>${l}</option>`).join("")}</select>`;
+    body += `<div class="exportopts">
+      <label>Format</label>${sel("ex_format", [["mp4", "MP4 (H.264)"], ["webm", "WebM (VP9)"], ["gif", "GIF (no sound, max 480p)"]], o.format)}
+      <label>Resolution</label>${sel("ex_height", [["", "Full"], [2160, "4K (2160p)"], [1080, "1080p"], [720, "720p"], [480, "480p"]], o.height ?? "")}
+      <label>Frame rate</label>${sel("ex_fps", [["", "Same as source"], [24, "24 fps"], [25, "25 fps"], [30, "30 fps"], [60, "60 fps"]], o.fps ?? "")}
+      <label>Quality</label>${sel("ex_quality", [["high", "High (bigger file)"], ["standard", "Standard"], ["small", "Small file"]], o.quality)}</div>`;
     if (dirty) body += `<div class="note">You have unsaved changes. Export renders them first as a new version.</div>`;
-    if (v.files["export.mp4"] && !dirty) body += `<div class="downloads">
-      <a class="btn primary" href="${vbase(v.n)}/export.mp4" download>Download video</a>
+    const done = ["export.mp4", "export.webm", "export.gif"].filter((f) => v.files[f]);
+    if (done.length && !dirty) body += `<div class="downloads">
+      ${done.map((f, i) => `<a class="btn ${i === 0 ? "primary" : ""}" href="${vbase(v.n)}/${f}" download>Download ${f.split(".")[1].toUpperCase()}</a>`).join("")}
       <a class="btn" href="${vbase(v.n)}/grade.cube" download>LUT (.cube)</a>
       <a class="btn" href="${vbase(v.n)}/plan.json" download>Edit plan</a></div>`;
   }
   $("exportBody").innerHTML = body;
   $("exportGo").hidden = !v && !dirty;
-  $("exportGo").textContent = v?.files["export.mp4"] && !dirty ? "Export again" : dirty ? "Render & export" : "Export full quality";
+  $("exportGo").textContent = dirty ? "Render & export" : "Export";
   $("exportModal").hidden = false;
+  for (const [id, k, num] of [["ex_format", "format"], ["ex_height", "height", 1], ["ex_fps", "fps", 1], ["ex_quality", "quality"]])
+    if ($(id)) $(id).onchange = (e) => (S.exportOpts[k] = num ? (e.target.value ? +e.target.value : null) : e.target.value);
 }
 async function doExport() {
   let n = S.selected;
   if (isDirty()) { n = await renderChanges(); if (!n) return; }
   $("exportGo").disabled = true;
   try {
-    const { job } = await json(`${vbase(n)}/export`, {});
+    const { job } = await json(`${vbase(n)}/export`, S.exportOpts);
     await waitJob(job, "Exporting full quality");
     await openProject(S.project.id, n);
     openExport();
     toast("Export ready.");
-  } catch (e) { toast(e.message, true); } finally { $("exportGo").disabled = S.busy > 0; }
+  } catch (e) { if (!stopped(e)) toast(e.message, true); } finally { $("exportGo").disabled = S.busy > 0; }
 }
 
 async function feedback(verdict) {
@@ -1011,7 +1269,8 @@ async function init() {
   $("projBtn").onclick = (e) => { e.stopPropagation(); $("projMenu").hidden = !$("projMenu").hidden; };
   document.addEventListener("click", (e) => { if (!e.target.closest(".proj")) $("projMenu").hidden = true; });
   $("verSel").onchange = (e) => { if (confirmDiscard()) loadVersion(+e.target.value); else e.target.value = S.selected; };
-  $("send").onclick = sendEdit;
+  $("send").onclick = () => (S.job?.ai ? stopJob() : sendEdit());
+  $("stopBtn").onclick = stopJob;
   $("prompt").onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) sendEdit(); };
   $("renderBtn").onclick = renderChanges;
   $("discard").onclick = () => { if (confirm("Discard unsaved changes?")) loadVersion(S.selected); };

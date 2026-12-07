@@ -34,7 +34,7 @@ from ..cli import load_presets, save_preset
 from ..looks import apply_look, auto_exposure, balance_gains, resolve_look
 from ..plan import EditPlan, Look, Segment
 from ..plugins import gemini_key, load_planner, ollama_models, planner_name
-from ..render import compute_timeline, render
+from ..render import RenderStopped, compute_timeline, render
 from ..validate import PlanRejected, validate_plan
 
 STATIC = Path(__file__).parent / "static"
@@ -117,10 +117,15 @@ def next_version(d: Path) -> Path:
     return v
 
 
+EXPORT_FILES = ("export.mp4", "export.webm", "export.gif")
+AUDIO_EXT = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".opus"}
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp"}
+
+
 def version_info(vdir: Path) -> dict:
     info = _read(vdir / "version.json", {})
     info["n"] = int(vdir.name)
-    info["files"] = {f: (vdir / f).exists() for f in ("preview.mp4", "proxy.mp4", "export.mp4", "grade.cube", "plan.json")}
+    info["files"] = {f: (vdir / f).exists() for f in ("preview.mp4", "proxy.mp4", *EXPORT_FILES, "grade.cube", "plan.json")}
     return info
 
 
@@ -166,6 +171,16 @@ def _analyze_job(jid: str, pid: str):
     return {"analysis": report}
 
 
+def _stopper(jid: str):
+    b = jobs.backend()
+    return lambda: b.is_cancelled(jid)
+
+
+def _drop_version(vdir: Path):
+    """Remove a version that was stopped before it finished."""
+    shutil.rmtree(vdir, ignore_errors=True)
+
+
 def _render_version(jid: str, d: Path, vdir: Path, plan: EditPlan, analysis: dict, label: str):
     """Render the graded preview and the editor's live-view proxy at the same time."""
     src = source_path(d)
@@ -175,10 +190,15 @@ def _render_version(jid: str, d: Path, vdir: Path, plan: EditPlan, analysis: dic
     proxy_plan = EditPlan(title="proxy", rationale="", keep_segments=[Segment(start=s, end=e) for s, e in ranges],
                           look=Look(auto_balance=False))   # 1x, uncropped, ungraded, no text/fades
     _set(jid, message=f"Rendering: {label}")
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        proxy = pool.submit(render, proxy_plan, src, vdir / "proxy.mp4", analysis, True, None, "ultrafast")
-        summary = render(plan, src, vdir / "preview.mp4", analysis, preview=True, keep_lut=vdir / "grade.cube")
-        proxy.result()
+    stop = _stopper(jid)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            proxy = pool.submit(render, proxy_plan, src, vdir / "proxy.mp4", analysis, True, None, "ultrafast", stop)
+            summary = render(plan, src, vdir / "preview.mp4", analysis, preview=True, keep_lut=vdir / "grade.cube",
+                             should_stop=stop)
+            proxy.result()
+    except RenderStopped:
+        raise jobs.Cancelled()
     info = _read(vdir / "version.json", {})
     info["preview"] = summary
     for n in summary.get("notes", []):
@@ -203,6 +223,9 @@ def _edit_job(jid: str, pid: str, prompt: str, planner_spec: str | None, variant
         raise RuntimeError("Footage is still being analyzed")
     planner = load_planner(planner_spec or None)
     name = planner_name(planner)
+    files = [{"name": x["name"], "kind": x["kind"]} for x in list_assets(pid)]
+    if files:
+        analysis = {**analysis, "uploaded_files": files}
 
     brief, prev = prompt, None
     if parent:  # follow-up instruction: give the planner the current plan to revise
@@ -213,7 +236,10 @@ def _edit_job(jid: str, pid: str, prompt: str, planner_spec: str | None, variant
 
     _set(jid, message=f"Planning with {name}")
     try:
-        planner.progress = lambda msg: _set(jid, message=msg)   # live status from slow planners (Ollama)
+        def progress(msg):        # live status from slow planners (Ollama); also where Stop takes effect
+            jobs.check(jid)
+            _set(jid, message=msg)
+        planner.progress = progress
     except AttributeError:
         pass
     t0 = time.time()
@@ -221,6 +247,7 @@ def _edit_job(jid: str, pid: str, prompt: str, planner_spec: str | None, variant
         raw = planner.plan(prompt, analysis, variants, load_presets(), current=EditPlan.model_validate(prev))
     else:
         raw = planner.plan(brief, analysis, variants, load_presets())
+    jobs.check(jid)          # stopped while the planner was thinking: throw its answer away
     t_plan = time.time() - t0
     usage = getattr(planner, "last_usage", {}) or {}
 
@@ -238,7 +265,12 @@ def _edit_job(jid: str, pid: str, prompt: str, planner_spec: str | None, variant
         _write(vdir / "version.json", {"title": plan.title, "rationale": plan.rationale, "prompt": prompt,
                                        "planner": name, "warnings": warns, "parent": parent,
                                        "usage": usage, "created": time.time()})
-        renders.append({"version": int(vdir.name), **_render_version(jid, d, vdir, plan, analysis, plan.title)})
+        try:
+            jobs.check(jid)
+            renders.append({"version": int(vdir.name), **_render_version(jid, d, vdir, plan, analysis, plan.title)})
+        except jobs.Cancelled:
+            _drop_version(vdir)
+            raise
         made.append(plan)
         all_warns.append(warns)
     if not made:
@@ -258,26 +290,57 @@ def _manual_job(jid: str, pid: str, plan_data: dict, parent: int | None, note: s
     _write(vdir / "version.json", {"title": plan.title, "rationale": plan.rationale, "prompt": note,
                                    "planner": "manual", "warnings": warns, "parent": parent,
                                    "created": time.time()})
-    _render_version(jid, d, vdir, plan, analysis, plan.title)
+    try:
+        _render_version(jid, d, vdir, plan, analysis, plan.title)
+    except jobs.Cancelled:
+        _drop_version(vdir)
+        raise
     if parent:  # a manual change to an AI plan is the most valuable training signal
         datalog.log_feedback(f"{pid}-{parent}", "edited", final_plan=plan, note=note)
     return {"versions": [int(vdir.name)]}
 
 
-def _export_job(jid: str, pid: str, n: int):
+def _export_job(jid: str, pid: str, n: int, options: dict | None = None):
     d = project_dir(pid)
     vdir = d / "versions" / str(n)
     plan = EditPlan.model_validate(_read(vdir / "plan.json"))
-    _set(jid, message="Exporting full quality")
-    summary = render(plan, source_path(d), vdir / "export.mp4", _read(d / "analysis.json"),
-                     keep_lut=vdir / "grade.cube")
+    options = options or {}
+    out = vdir / f"export.{options.get('format', 'mp4')}"
+    _set(jid, message=f"Exporting {out.suffix[1:].upper()}")
+    try:
+        summary = render(plan, source_path(d), out, _read(d / "analysis.json"),
+                         keep_lut=vdir / "grade.cube", should_stop=_stopper(jid), export=options)
+    except RenderStopped:
+        out.unlink(missing_ok=True)
+        raise jobs.Cancelled()
+    summary["file"] = out.name
     info = _read(vdir / "version.json", {})
     info["export"] = summary
     _write(vdir / "version.json", info)
     return summary
 
 
-jobs.TASKS.update(analyze=_analyze_job, edit=_edit_job, manual=_manual_job, export=_export_job)
+def _transcribe_job(jid: str, pid: str):
+    from ..transcribe import transcribe
+    d = project_dir(pid)
+    analysis = _read(d / "analysis.json")
+    if not analysis:
+        raise RuntimeError("Footage is still being analyzed")
+    if not analysis.get("has_audio"):
+        raise RuntimeError("This video has no sound, so there is nothing to caption.")
+    _set(jid, message="Listening to the speech (this takes about a quarter of the video's length)")
+    result = transcribe(source_path(d), analysis["duration"])
+    jobs.check(jid)
+    analysis = _read(d / "analysis.json")       # re-read: keep anything written meanwhile
+    analysis["transcript"] = result
+    _write(d / "analysis.json", analysis)
+    if not result["words"]:
+        raise RuntimeError("No speech was found in this video.")
+    return {"words": len(result["words"]), "engine": result["engine"]}
+
+
+jobs.TASKS.update(analyze=_analyze_job, edit=_edit_job, manual=_manual_job, export=_export_job,
+                  transcribe=_transcribe_job)
 
 
 # ------------------------------------------------------------------ API
@@ -470,7 +533,7 @@ def save_version(pid: str, req: PlanRequest):
 
 @app.get("/api/projects/{pid}/versions/{n}/{name}")
 def version_file(pid: str, n: int, name: str):
-    if name not in ("preview.mp4", "proxy.mp4", "export.mp4", "grade.cube", "plan.json"):
+    if name not in ("preview.mp4", "proxy.mp4", *EXPORT_FILES, "grade.cube", "plan.json"):
         raise HTTPException(404)
     path = project_dir(pid) / "versions" / str(n) / name
     if not path.exists():
@@ -480,11 +543,110 @@ def version_file(pid: str, n: int, name: str):
     return FileResponse(path, filename=download)
 
 
+class ExportRequest(BaseModel):
+    height: int | None = None          # None = full resolution
+    fps: int | None = None             # None = same as the source
+    quality: str = "standard"          # high | standard | small
+    format: str = "mp4"                # mp4 | webm | gif
+
+
 @app.post("/api/projects/{pid}/versions/{n}/export")
-def export(pid: str, n: int):
+def export(pid: str, n: int, req: ExportRequest | None = None):
     if not (project_dir(pid) / "versions" / str(n) / "plan.json").exists():
         raise HTTPException(404)
-    return {"job": submit("export", _export_job, pid, n)}
+    req = req or ExportRequest()
+    if req.format not in ("mp4", "webm", "gif") or req.quality not in ("high", "standard", "small") \
+            or (req.height and not 144 <= req.height <= 4320) or (req.fps and not 1 <= req.fps <= 120):
+        raise HTTPException(400, "unsupported export settings")
+    return {"job": submit("export", _export_job, pid, n, req.model_dump())}
+
+
+# ------------------------------------------------------------------ captions and uploaded assets
+
+@app.post("/api/projects/{pid}/transcribe")
+def transcribe_project(pid: str):
+    project_dir(pid)
+    return {"job": submit("transcribe", _transcribe_job, pid)}
+
+
+class TranscriptUpdate(BaseModel):
+    words: list[dict]
+
+
+@app.put("/api/projects/{pid}/transcript")
+def put_transcript(pid: str, req: TranscriptUpdate):
+    """Fixes typed into the transcript (captions are made from these words)."""
+    d = project_dir(pid)
+    analysis = _read(d / "analysis.json")
+    if not analysis or not analysis.get("transcript"):
+        raise HTTPException(400, "No transcript yet")
+    words = []
+    for w in req.words[:200000]:
+        try:
+            s, e, t = float(w["start"]), float(w["end"]), str(w["text"]).strip()[:80]
+        except (KeyError, TypeError, ValueError):
+            continue
+        if t and e > s >= 0:
+            words.append({"start": round(s, 3), "end": round(e, 3), "text": t})
+    analysis["transcript"]["words"] = words
+    analysis["transcript"]["edited"] = True
+    _write(d / "analysis.json", analysis)
+    return {"words": len(words)}
+
+
+def _asset_dir(pid: str) -> Path:
+    d = project_dir(pid) / "assets"
+    d.mkdir(exist_ok=True)
+    return d
+
+
+def _asset_kind(name: str) -> str | None:
+    ext = Path(name).suffix.lower()
+    return "audio" if ext in AUDIO_EXT else "image" if ext in IMAGE_EXT else None
+
+
+@app.get("/api/projects/{pid}/assets")
+def list_assets(pid: str):
+    return [{"name": p.name, "kind": _asset_kind(p.name), "size": p.stat().st_size}
+            for p in sorted(_asset_dir(pid).iterdir()) if _asset_kind(p.name)]
+
+
+@app.post("/api/projects/{pid}/assets")
+async def upload_asset(pid: str, file: UploadFile = File(...)):
+    """Music or a logo/sticker image for this project."""
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(file.filename or "file").name).strip("._") or "file"
+    kind = _asset_kind(name)
+    if not kind:
+        raise HTTPException(400, "Use an audio file (mp3, wav, m4a, ogg, flac) or an image (png, jpg, webp).")
+    d = _asset_dir(pid)
+    dest, k = d / name, 1
+    while dest.exists():
+        dest = d / f"{Path(name).stem}-{k}{Path(name).suffix}"
+        k += 1
+    size, limit = 0, 200 * 1024 * 1024
+    with open(dest, "wb") as out:
+        while chunk := await file.read(1024 * 1024):
+            size += len(chunk)
+            if size > limit:
+                out.close()
+                dest.unlink(missing_ok=True)
+                raise HTTPException(413, "File too large (200 MB max).")
+            out.write(chunk)
+    return {"name": dest.name, "kind": kind}
+
+
+@app.get("/api/projects/{pid}/assets/{name}")
+def get_asset(pid: str, name: str):
+    path = _asset_dir(pid) / Path(name).name
+    if not path.is_file() or not _asset_kind(path.name):
+        raise HTTPException(404)
+    return FileResponse(path)
+
+
+@app.delete("/api/projects/{pid}/assets/{name}")
+def delete_asset(pid: str, name: str):
+    (_asset_dir(pid) / Path(name).name).unlink(missing_ok=True)
+    return {"ok": True}
 
 
 class FeedbackRequest(BaseModel):
@@ -526,6 +688,14 @@ def job(jid: str):
     if not found:
         raise HTTPException(404)
     return found
+
+
+@app.post("/api/jobs/{jid}/cancel")
+def cancel_job(jid: str):
+    """Stop button: stops planning or rendering; a half-made version is removed."""
+    if not jobs.backend().get(jid):
+        raise HTTPException(404)
+    return {"ok": jobs.backend().cancel(jid)}
 
 
 @app.get("/api/planners")
@@ -648,12 +818,15 @@ class QuickRequest(BaseModel):
 def quick(req: QuickRequest):
     """Simple instructions ("make the text red", "vertical", "2x speed") applied instantly, no AI.
     ok=false means the request needs the AI planner."""
-    from ..quick import quick_edit
+    from ..quick import NeedsFile, quick_edit
     try:
         plan = EditPlan.model_validate(req.plan)
     except Exception:
         return {"ok": False}
-    res = quick_edit(req.prompt, plan, req.duration)
+    try:
+        res = quick_edit(req.prompt, plan, req.duration)
+    except NeedsFile as exc:
+        return {"ok": False, "needs": exc.kind}
     if not res:
         return {"ok": False}
     new, changes = res

@@ -18,7 +18,7 @@
     </div>
   </div>
   <div class="spacer"></div>
-  <div id="status" class="status" hidden><span class="spinner"></span><span id="statusText"></span></div>
+  <div id="status" class="status" hidden><span class="spinner"></span><span id="statusText"></span><button id="stopBtn" class="stop" title="Stop this job" hidden>Stop</button></div>
   <button id="undo" class="icon" title="Undo (Ctrl+Z)" disabled><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
   <button id="redo" class="icon" title="Redo (Ctrl+Shift+Z)" disabled><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg></button>
   <select id="verSel" title="Version" disabled><option>No versions</option></select>
@@ -32,6 +32,8 @@
     <button data-tool="media"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5v5l4-2.5z"/></svg></i><span>Media</span></button>
     <button data-tool="color"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg></i><span>Color</span></button>
     <button data-tool="text"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6h14M12 6v13"/></svg></i><span>Text</span></button>
+    <button data-tool="captions"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10.5 10.2a2.2 2.2 0 1 0 0 3.6M17 10.2a2.2 2.2 0 1 0 0 3.6"/></svg></i><span>Captions</span></button>
+    <button data-tool="elements"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg></i><span>Logo</span></button>
     <button data-tool="format"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="16" height="10" rx="1.5"/><path d="M8 3v4M16 17v4"/></svg></i><span>Format</span></button>
     <button data-tool="speed"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="7.5"/><path d="M12 13l3.5-3M10 3h4"/></svg></i><span>Speed</span></button>
     <button data-tool="audio"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></i><span>Audio</span></button>
@@ -97,8 +99,48 @@
           <div class="seg" id="tx_pos"><button data-v="top">Top</button><button data-v="center">Center</button><button data-v="lower_third">Lower third</button><button data-v="bottom">Bottom</button></div></div>
         <div class="row"><label>Size</label><input id="tx_size" type="range" min="0.03" max="0.15" step="0.005"><output id="tx_size_o"></output></div>
         <div class="row colorrow"><label>Color</label><div id="tx_swatches" class="swatches"><button data-c="#ffffff" style="background:#ffffff" title="White"></button><button data-c="#000000" style="background:#000000" title="Black"></button><button data-c="#ef4444" style="background:#ef4444" title="Red"></button><button data-c="#facc15" style="background:#facc15" title="Yellow"></button><button data-c="#f97316" style="background:#f97316" title="Orange"></button><button data-c="#22c55e" style="background:#22c55e" title="Green"></button><button data-c="#3b82f6" style="background:#3b82f6" title="Blue"></button><button data-c="#ec4899" style="background:#ec4899" title="Pink"></button></div><input id="tx_color" type="color" title="Custom color"></div>
+        <div class="field"><label>Font</label>
+          <div class="seg" id="tx_font"><button data-v="sans" style="font-family:'DejaVu Sans',Arial,sans-serif">Sans</button><button data-v="serif" style="font-family:'DejaVu Serif',Georgia,serif">Serif</button><button data-v="mono" style="font-family:'DejaVu Sans Mono',Menlo,monospace">Mono</button></div></div>
+        <div class="field"><label>Animation</label>
+          <select id="tx_anim"><option value="none">None</option><option value="fade">Fade in and out</option><option value="pop">Pop in</option><option value="slide_up">Slide up</option></select></div>
         <label class="check"><input id="tx_box" type="checkbox"> Background box</label>
+        <label class="check"><input id="tx_outline" type="checkbox"> Outline</label>
         <button id="delText" class="danger small">Delete text</button>
+      </div>
+    </section>
+
+    <!-- Captions -->
+    <section class="tool" data-tool="captions" hidden>
+      <h2>Captions</h2>
+      <p class="hint" id="capStatus">Subtitles made from the speech. They follow your cuts automatically.</p>
+      <button id="capGen" class="primary wide">Generate captions</button>
+      <div id="capBody" hidden>
+        <label class="switch"><input id="cap_on" type="checkbox">Show captions</label>
+        <div class="field"><label>Position</label>
+          <div class="seg" id="cap_pos"><button data-v="top">Top</button><button data-v="center">Center</button><button data-v="lower_third">Lower third</button><button data-v="bottom">Bottom</button></div></div>
+        <div class="row"><label>Size</label><input id="cap_size" type="range" min="0.03" max="0.1" step="0.005"><output id="cap_size_o"></output></div>
+        <div class="row"><label>Words per line</label><input id="cap_words" type="range" min="1" max="10" step="1"><output id="cap_words_o"></output></div>
+        <div class="row colorrow"><label>Color</label><div id="cap_swatches" class="swatches"><button data-c="#ffffff" style="background:#ffffff" title="White"></button><button data-c="#000000" style="background:#000000" title="Black"></button><button data-c="#ef4444" style="background:#ef4444" title="Red"></button><button data-c="#facc15" style="background:#facc15" title="Yellow"></button><button data-c="#f97316" style="background:#f97316" title="Orange"></button><button data-c="#22c55e" style="background:#22c55e" title="Green"></button><button data-c="#3b82f6" style="background:#3b82f6" title="Blue"></button><button data-c="#ec4899" style="background:#ec4899" title="Pink"></button></div><input id="cap_color" type="color" title="Custom color"></div>
+        <label class="check"><input id="cap_outline" type="checkbox"> Outline</label>
+        <label class="check"><input id="cap_box" type="checkbox"> Background box</label>
+        <label class="check"><input id="cap_upper" type="checkbox"> All capitals</label>
+        <h3>Transcript <span class="muted">click a line to fix a word</span></h3>
+        <div id="capLines" class="caplines"></div>
+      </div>
+    </section>
+
+    <!-- Logo and images -->
+    <section class="tool" data-tool="elements" hidden>
+      <h2>Logo and images</h2>
+      <label class="drop small" id="imgDrop"><input id="imgInput" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+        <strong>Upload an image</strong><span>A PNG with a transparent background works best</span></label>
+      <div id="imgList" class="list"></div>
+      <div id="imgEdit" class="sub" hidden>
+        <div class="field"><label>Position</label>
+          <div class="seg grid3" id="im_pos"><button data-v="top_left">Top left</button><button data-v="center">Center</button><button data-v="top_right">Top right</button><button data-v="bottom_left">Bottom left</button><button data-v="bottom_right">Bottom right</button></div></div>
+        <div class="row"><label>Size</label><input id="im_size" type="range" min="0.05" max="0.6" step="0.01"><output id="im_size_o"></output></div>
+        <div class="row"><label>Opacity</label><input id="im_opacity" type="range" min="0.1" max="1" step="0.05"><output id="im_opacity_o"></output></div>
+        <button id="delImg" class="danger small">Remove from video</button>
       </div>
     </section>
 
@@ -110,6 +152,14 @@
         <div class="row"><label>Horizontal</label><input id="focus_x" type="range" min="0" max="1" step="0.01"><output id="focus_x_o"></output></div>
         <div class="row"><label>Vertical</label><input id="focus_y" type="range" min="0" max="1" step="0.01"><output id="focus_y_o"></output></div>
       </div>
+      <div class="field" id="fitField"><label>Fit</label>
+        <div class="seg" id="rf_mode"><button data-v="crop">Crop</button><button data-v="blur">Blur background</button><button data-v="black">Black bars</button></div></div>
+      <h3>Picture</h3>
+      <div class="row"><label>Zoom</label><input id="fx_zoom" type="range" min="1" max="2" step="0.05"><output id="fx_zoom_o"></output></div>
+      <div class="row"><label>Sharpen</label><input id="fx_sharpen" type="range" min="0" max="1" step="0.05"><output id="fx_sharpen_o"></output></div>
+      <label class="check"><input id="fx_flip" type="checkbox"> Mirror</label>
+      <label class="check"><input id="fx_stab" type="checkbox"> Stabilize shaky footage</label>
+      <p class="hint">Sharpen and stabilize show after rendering.</p>
       <h3>Fades</h3>
       <div class="row"><label>Fade in</label><input id="fade_in" type="range" min="0" max="3" step="0.1"><output id="fade_in_o"></output></div>
       <div class="row"><label>Fade out</label><input id="fade_out" type="range" min="0" max="3" step="0.1"><output id="fade_out_o"></output></div>
@@ -131,6 +181,18 @@
       <label class="switch"><input id="a_norm" type="checkbox">Even out loudness</label>
       <div class="field"><label>Target</label>
         <select id="a_lufs"><option value="-14">Social (−14 LUFS)</option><option value="-16">Podcast (−16 LUFS)</option><option value="-23">Broadcast (−23 LUFS)</option></select></div>
+      <h3>Voice</h3>
+      <div class="row"><label>Volume</label><input id="a_vol" type="range" min="0" max="2" step="0.05"><output id="a_vol_o"></output></div>
+      <label class="switch"><input id="a_denoise" type="checkbox">Reduce background noise</label>
+      <label class="switch"><input id="a_enhance" type="checkbox">Enhance voice</label>
+      <h3>Music</h3>
+      <div class="field"><label>Track</label><select id="mu_file"></select></div>
+      <label class="drop small" id="musicDrop"><input id="musicInput" type="file" accept="audio/*" hidden>
+        <strong>Upload music</strong><span>MP3, WAV, M4A. Use music you have the rights to.</span></label>
+      <div id="muBody">
+        <div class="row"><label>Volume</label><input id="mu_vol" type="range" min="0" max="1" step="0.01"><output id="mu_vol_o"></output></div>
+        <label class="switch"><input id="mu_duck" type="checkbox">Lower the music while people talk</label>
+      </div>
       <h3>Pauses</h3>
       <label class="switch"><input id="sr_on" type="checkbox">Remove pauses</label>
       <div class="row"><label>Longer than</label><input id="sr_min" type="range" min="0.3" max="2" step="0.05"><output id="sr_min_o"></output></div>
@@ -177,8 +239,12 @@
       </div>
       <div id="frame" class="frame" hidden>
         <video id="video" playsinline crossorigin="anonymous"></video>
+        <canvas id="bgcanvas"></canvas>
         <canvas id="canvas"></canvas>
+        <div id="imgs" class="imgs"></div>
+        <div id="caps" class="caps"></div>
         <div id="texts" class="texts"></div>
+        <audio id="music" preload="auto" loop></audio>
       </div>
     </div>
     <div class="transport">

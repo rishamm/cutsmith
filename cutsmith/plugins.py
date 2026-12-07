@@ -271,7 +271,8 @@ class GeminiPlanner:
             # A revision: a short brief (the current plan + the essentials of the footage) is much faster
             # than re-sending the whole analysis and planning from scratch.
             facts = {k: analysis.get(k) for k in ("duration", "width", "height", "has_audio", "loudness_lufs",
-                                                  "silence_total_sec", "color")}
+                                                  "silence_total_sec", "color", "uploaded_files") if k in analysis}
+            facts["has_transcript"] = bool((analysis.get("transcript") or {}).get("words"))
             brief = (f"REVISION REQUEST:\n{prompt}\n\nCURRENT PLAN (JSON):\n{current.model_dump_json()}\n\n"
                      f"FOOTAGE: {json.dumps(facts)}\n\n"
                      f"Return exactly {variants} plan(s): the current plan with ONLY the requested change applied. "

@@ -19,6 +19,9 @@ LookName = Literal[
 ]
 Aspect = Literal["original", "16:9", "9:16", "1:1", "4:5"]
 Position = Literal["top", "center", "bottom", "lower_third"]
+Font = Literal["sans", "serif", "mono"]
+TextAnimation = Literal["none", "fade", "pop", "slide_up"]
+Corner = Literal["top_left", "top_right", "bottom_left", "bottom_right", "center"]
 
 COLOR_NAMES = {
     "white": "#ffffff", "black": "#000000", "red": "#ef4444", "yellow": "#facc15", "orange": "#f97316",
@@ -53,6 +56,8 @@ class SilenceRemoval(BaseModel):
 
 class Reframe(BaseModel):
     aspect: Aspect = "original"
+    mode: Literal["crop", "blur", "black"] = Field(
+        "crop", description="How to fit a new aspect: crop the frame, or show it whole on a blurred or black background")
     focus_x: float = Field(0.5, description="Horizontal crop center 0=left 1=right")
     focus_y: float = Field(0.5, description="Vertical crop center 0=top 1=bottom")
 
@@ -99,11 +104,56 @@ class TextOverlay(BaseModel):
     size: float = Field(0.06, description="Font size as fraction of frame height")
     box: bool = Field(True, description="Draw a translucent box behind text")
     color: str = Field("#ffffff", description="Text color as hex, e.g. '#ffffff' white, '#ef4444' red")
+    font: Font = "sans"
+    outline: bool = Field(False, description="Dark outline around the letters (readable without a box)")
+    animation: TextAnimation = Field("none", description="How the text appears: fade, pop (scale in), slide_up")
 
     @field_validator("color", mode="before")
     @classmethod
     def _color(cls, v):
         return to_hex(v)
+
+
+class Captions(BaseModel):
+    """Subtitles from the speech (the transcript is made once per video and follows every cut)."""
+    enabled: bool = False
+    position: Position = "bottom"
+    size: float = Field(0.055, description="Font size as fraction of frame height")
+    color: str = "#ffffff"
+    outline: bool = True
+    box: bool = False
+    max_words: int = Field(5, description="Words per caption line, 2-10")
+    uppercase: bool = False
+
+    @field_validator("color", mode="before")
+    @classmethod
+    def _color(cls, v):
+        return to_hex(v)
+
+
+class Music(BaseModel):
+    """Background music from a file the user uploaded to the project."""
+    file: Optional[str] = Field(None, description="Uploaded file name, or null for no music")
+    volume: float = Field(0.25, description="0-1, relative to the voice")
+    duck: bool = Field(True, description="Lower the music automatically while someone speaks")
+    fade_out: float = Field(2.0, description="Seconds of music fade at the end")
+
+
+class ImageOverlay(BaseModel):
+    """A logo, watermark or sticker from an uploaded image."""
+    file: str
+    position: Corner = "top_right"
+    size: float = Field(0.18, description="Width as a fraction of the frame width")
+    opacity: float = Field(1.0, description="0-1")
+    start: float = Field(0.0, description="Seconds in the OUTPUT timeline")
+    end: Optional[float] = Field(None, description="Seconds in the OUTPUT timeline, or null for the whole video")
+
+
+class Effects(BaseModel):
+    zoom: float = Field(1.0, description="Punch-in zoom 1.0-2.0 (crops in on the focus point)")
+    flip: bool = Field(False, description="Mirror horizontally")
+    sharpen: float = Field(0.0, description="0-1")
+    stabilize: bool = Field(False, description="Reduce camera shake (slower render)")
 
 
 class Transitions(BaseModel):
@@ -115,6 +165,9 @@ class Audio(BaseModel):
     normalize: bool = Field(False, description="Loudness-normalize speech")
     target_lufs: float = Field(-14.0, description="-14 for social, -16 for podcasts, -23 broadcast")
     mute: bool = False
+    volume: float = Field(1.0, description="Voice/original audio volume 0-2")
+    denoise: bool = Field(False, description="Reduce background noise and hiss")
+    enhance_voice: bool = Field(False, description="Clearer, more present voice (EQ + compression)")
 
 
 class EditPlan(BaseModel):
@@ -131,6 +184,10 @@ class EditPlan(BaseModel):
         default_factory=list,
         description="Optional story-driven grade changes over time. Empty = one look throughout.")
     text_overlays: List[TextOverlay] = Field(default_factory=list)
+    captions: Captions = Field(default_factory=Captions)
+    images: List[ImageOverlay] = Field(default_factory=list, description="Logos/stickers from uploaded images")
+    effects: Effects = Field(default_factory=Effects)
+    music: Music = Field(default_factory=Music)
     transitions: Transitions = Field(default_factory=Transitions)
     audio: Audio = Field(default_factory=Audio)
     max_duration: Optional[float] = Field(
