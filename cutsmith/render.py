@@ -23,9 +23,9 @@ ASPECTS = {"16:9": 16 / 9, "9:16": 9 / 16, "1:1": 1.0, "4:5": 4 / 5}
 
 
 def _subtract(ranges, cuts):
-    """Remove the `cuts` intervals from the `ranges` intervals."""
+    """Remove the `cuts` intervals from the `ranges` intervals. Extra items in a range tuple are kept."""
     out = []
-    for s, e in ranges:
+    for s, e, *tag in ranges:
         pieces = [(s, e)]
         for cs, ce in cuts:
             nxt = []
@@ -38,14 +38,24 @@ def _subtract(ranges, cuts):
                 if ce < pe:
                     nxt.append((ce, pe))
             pieces = nxt
-        out.extend(pieces)
+        out.extend((ps, pe, *tag) for ps, pe in pieces)
     return out
 
 
-def compute_timeline(plan: EditPlan, src: Path, info: dict, notes: list | None = None) -> list[tuple[float, float]]:
+XFADE = {"crossfade": "fade", "fade_black": "fadeblack", "fade_white": "fadewhite", "dissolve": "dissolve",
+         "wipe_left": "wipeleft", "wipe_right": "wiperight", "slide_left": "slideleft", "slide_right": "slideright",
+         "slide_up": "slideup", "zoom_in": "zoomin", "circle": "circleopen", "blur": "hblur", "pixelize": "pixelize"}
+RAMP_STEPS = 4          # a ramp is played as this many speed steps (same in the browser preview)
+
+
+def compute_clips(plan: EditPlan, src: Path, info: dict, notes: list | None = None) -> list[dict]:
+    """The kept source ranges, in play order, each with its speed, ramp and incoming transition.
+    Pause removal splits a segment into several clips: only the first keeps the transition and the
+    ramp-in, only the last the ramp-out, so jump cuts inside a take stay plain cuts."""
     dur = info["duration"]
-    ranges = [(max(0.0, s.start), min(dur, s.end)) for s in plan.keep_segments] or [(0.0, dur)]
-    ranges = [(s, e) for s, e in ranges if e - s > 0.05]
+    segs = plan.keep_segments
+    ranges = [(max(0.0, s.start), min(dur, s.end), i) for i, s in enumerate(segs)] or [(0.0, dur, -1)]
+    ranges = [r for r in ranges if r[1] - r[0] > 0.05]
 
     sr = plan.silence_removal
     if sr.enabled and info["has_audio"]:
@@ -53,8 +63,8 @@ def compute_timeline(plan: EditPlan, src: Path, info: dict, notes: list | None =
         cuts = [(s + sr.padding_sec, min(e, dur) - sr.padding_sec) for s, e in sil]
         cuts = [(s, e) for s, e in cuts if e - s > 0.05]
         trimmed = _subtract(ranges, cuts)
-        before = sum(e - s for s, e in ranges)
-        after = sum(e - s for s, e in trimmed if e - s >= 0.15)
+        before = sum(r[1] - r[0] for r in ranges)
+        after = sum(r[1] - r[0] for r in trimmed if r[1] - r[0] >= 0.15)
         if after < max(1.0, 0.2 * before):
             # Nearly everything reads as "silence": music, ambience or quiet speech below the
             # threshold. Cutting would leave (almost) nothing, so keep the footage instead.
@@ -63,42 +73,126 @@ def compute_timeline(plan: EditPlan, src: Path, info: dict, notes: list | None =
                              f"(the audio is quieter than {sr.threshold_db:g} dB almost everywhere, e.g. no speech)")
         else:
             ranges = trimmed
-    ranges = [(round(s, 3), round(e, 3)) for s, e in ranges if e - s >= 0.15]
+    ranges = [(round(s, 3), round(e, 3), i) for s, e, i in ranges if e - s >= 0.15]
+
+    clips = []
+    for k, (s, e, i) in enumerate(ranges):
+        seg = segs[i] if i >= 0 else None
+        first = k == 0 or ranges[k - 1][2] != i
+        last = k == len(ranges) - 1 or ranges[k + 1][2] != i
+        ramp = seg.ramp if seg else "none"
+        ramp = {"both": "both" if first and last else "in" if first else "out" if last else "none",
+                "in": "in" if first else "none", "out": "out" if last else "none"}.get(ramp, "none")
+        clips.append({"s": s, "e": e, "speed": float(seg.speed) if seg else 1.0, "ramp": ramp,
+                      "transition": seg.transition if seg and first and k else "cut",
+                      "transition_sec": float(seg.transition_sec) if seg else 0.5})
 
     if plan.max_duration:
-        budget = plan.max_duration * plan.speed      # source seconds allowed
+        tl = Timeline(clips, plan.speed)
         capped = []
-        for s, e in ranges:
-            if budget <= 0.05:
+        for k, c in enumerate(clips):
+            room = plan.max_duration - (tl.starts[k] if k else 0.0)
+            if room <= 0.05:
                 break
-            take = min(e - s, budget)
-            capped.append((s, round(s + take, 3)))
-            budget -= take
-        ranges = capped
-    if not ranges:
+            if tl.durs[k] > room:
+                c = {**c, "e": round(c["s"] + tl.src_len(k, room), 3)}
+            capped.append(c)
+        clips = [c for c in capped if c["e"] - c["s"] > 0.05]
+    if not clips:
         raise ValueError("The plan removes the whole video; nothing to render.")
-    return ranges
+    return clips
 
 
-def source_to_output(t: float, ranges, speed: float) -> float:
-    """Map a SOURCE timestamp onto the edited OUTPUT timeline.
-    Times inside removed material snap to the start of the next kept range."""
-    acc = 0.0
-    for s, e in ranges:
-        if t < s:
-            return acc / speed
-        if t <= e:
-            return (acc + t - s) / speed
-        acc += e - s
-    return acc / speed
+def compute_timeline(plan: EditPlan, src: Path, info: dict, notes: list | None = None) -> list[tuple[float, float]]:
+    return [(c["s"], c["e"]) for c in compute_clips(plan, src, info, notes)]
+
+
+class Timeline:
+    """Where every kept source moment lands in the output: per-clip speed, ramps and overlapping transitions.
+    The browser editor uses the same math (app.js), so the live preview matches the render."""
+
+    def __init__(self, clips, speed: float = 1.0):
+        self.base = min(max(float(speed), 0.25), 4.0)
+        self.clips = [c if isinstance(c, dict) else {"s": c[0], "e": c[1]} for c in clips]
+        self.pieces = [self._pieces(c) for c in self.clips]
+        self.durs = [sum((e - s) / sp for s, e, sp in p) for p in self.pieces]
+        self.ov, self.starts = [], []
+        t = 0.0
+        for k, c in enumerate(self.clips):
+            ov = 0.0
+            if k and c.get("transition", "cut") in XFADE:
+                ov = min(c.get("transition_sec", 0.5), 0.45 * self.durs[k - 1], 0.45 * self.durs[k])
+                ov = round(ov, 3) if ov >= 0.04 else 0.0
+            t = t + (self.durs[k - 1] if k else 0.0) - ov
+            self.ov.append(ov)
+            self.starts.append(t)
+        self.total = self.starts[-1] + self.durs[-1] if self.clips else 0.0
+
+    def _pieces(self, c):
+        s, e = c["s"], c["e"]
+        target = self.base * min(max(c.get("speed", 1.0), 0.2), 5.0)
+        ramp = c.get("ramp", "none")
+        if ramp == "none" or abs(target - self.base) < 1e-3:
+            return [(s, e, target)]
+        rl = min(1.0, 0.3 * (e - s)) / RAMP_STEPS     # source seconds per ramp step
+        steps = [self.base + (target - self.base) * (j + 1) / (RAMP_STEPS + 1) for j in range(RAMP_STEPS)]
+        out, a, b = [], s, e
+        head = [(s + j * rl, s + (j + 1) * rl, sp) for j, sp in enumerate(steps)] if ramp in ("in", "both") else []
+        tail = [(e - (j + 1) * rl, e - j * rl, sp) for j, sp in enumerate(steps)][::-1] if ramp in ("out", "both") else []
+        if head:
+            a = head[-1][1]
+        if tail:
+            b = tail[0][0]
+        out = head + ([(a, b, target)] if b - a > 1e-3 else []) + tail
+        return [(round(x, 4), round(y, 4), sp) for x, y, sp in out]
+
+    def local(self, k: int, t: float) -> float:
+        """Output seconds from the start of clip k to source time t (clamped into the clip)."""
+        acc = 0.0
+        for s, e, sp in self.pieces[k]:
+            if t <= e:
+                return acc + max(t - s, 0.0) / sp
+            acc += (e - s) / sp
+        return acc
+
+    def src_len(self, k: int, out_sec: float) -> float:
+        """Source seconds of clip k that play in the first out_sec output seconds."""
+        acc = 0.0
+        for s, e, sp in self.pieces[k]:
+            d = (e - s) / sp
+            if out_sec <= acc + d:
+                return s + (out_sec - acc) * sp - self.clips[k]["s"]
+            acc += d
+        return self.clips[k]["e"] - self.clips[k]["s"]
+
+    def out(self, t: float) -> float:
+        """Map a SOURCE timestamp onto the OUTPUT timeline. Times inside removed material snap to the start
+        of the next kept clip (in source order)."""
+        for k, c in enumerate(self.clips):
+            if c["s"] <= t <= c["e"]:
+                return self.starts[k] + self.local(k, t)
+        later = [k for k, c in enumerate(self.clips) if c["s"] > t]
+        if later:
+            return self.starts[min(later, key=lambda k: self.clips[k]["s"])]
+        return self.total
+
+
+def _timeline(ranges, speed) -> Timeline:
+    return ranges if isinstance(ranges, Timeline) else Timeline(ranges, speed)
+
+
+def source_to_output(t: float, ranges, speed: float = 1.0) -> float:
+    """Map a SOURCE timestamp onto the edited OUTPUT timeline (ranges: [(start, end)] or a Timeline)."""
+    return _timeline(ranges, speed).out(t)
 
 
 def color_beats_out(plan: EditPlan, ranges, speed: float, out_dur: float):
     """Color beats as (output_time_ramp_start, ramp_duration, beat), ready to render."""
+    tl = _timeline(ranges, speed)
     beats = sorted(plan.color_script, key=lambda b: b.start)
     out = []
     for i, b in enumerate(beats):
-        t = 0.0 if i == 0 else source_to_output(b.start, ranges, speed)
+        t = 0.0 if i == 0 else tl.out(b.start)
         if i and t >= out_dur - 0.05:
             continue                      # beat lands after the edited video ends
         ramp = 0.0 if i == 0 else min(max(b.transition_sec, 0.0), max(out_dur - t, 0.04))
@@ -107,6 +201,20 @@ def color_beats_out(plan: EditPlan, ranges, speed: float, out_dur: float):
             start = out[-1][0] + 0.01
         out.append((round(start, 3), round(ramp, 3), b))
     return out
+
+
+def motion_expr(keyframes, field: str) -> str:
+    """ffmpeg expression of t for a keyframed value, eased (smoothstep) between keyframes."""
+    ks = sorted(keyframes, key=lambda k: k.time)
+    vals = [(k.time, getattr(k, field)) for k in ks]
+    expr = f"{vals[-1][1]:.4f}"
+    for (t0, v0), (t1, v1) in reversed(list(zip(vals, vals[1:]))):
+        if t1 - t0 < 1e-3:
+            continue
+        u = f"((t-{t0:.3f})/{t1 - t0:.3f})"
+        seg = f"({v0:.4f}+({v1 - v0:.4f})*{u}*{u}*(3-2*{u}))"
+        expr = f"if(lt(t,{t1:.3f}),{seg},{expr})"
+    return f"if(lt(t,{vals[0][0]:.3f}),{vals[0][1]:.4f},{expr})"
 
 
 def _even(x: float) -> int:
@@ -166,19 +274,27 @@ def asset_path(name: str, src: Path) -> Path | None:
     return None
 
 
-def captions_out(words: list[dict], ranges, speed: float, max_words: int) -> list[dict]:
+def captions_out(words: list[dict], ranges, speed: float = 1.0, max_words: int = 5) -> list[dict]:
     """Transcript words (source seconds) -> caption lines on the edited output timeline.
     Words in removed parts are dropped, so captions always match what is heard."""
     from .transcribe import caption_lines
-    kept = []
-    for w in words:
-        mid = (w["start"] + w["end"]) / 2
-        for s, e in ranges:
-            if s <= mid <= e:
-                kept.append({"start": source_to_output(max(w["start"], s), ranges, speed),
-                             "end": source_to_output(min(w["end"], e), ranges, speed), "text": w["text"]})
-                break
-    return caption_lines(kept, max_words)
+    tl = _timeline(ranges, speed)
+    lines = []
+    n = len(tl.clips)
+    for k, c in enumerate(tl.clips):
+        # a clip's captions show until the middle of the transition into the next clip
+        lo = tl.starts[k] + tl.ov[k] / 2
+        hi = tl.starts[k + 1] + tl.ov[k + 1] / 2 if k + 1 < n else tl.total
+        kept = []
+        for w in words:
+            if not c["s"] <= (w["start"] + w["end"]) / 2 <= c["e"]:
+                continue
+            a = max(tl.starts[k] + tl.local(k, max(w["start"], c["s"])), lo)
+            b = min(tl.starts[k] + tl.local(k, min(w["end"], c["e"])), hi)
+            if b - a > 0.03:
+                kept.append({"start": round(a, 3), "end": round(b, 3), "text": w["text"]})
+        lines += caption_lines(sorted(kept, key=lambda w: w["start"]), max_words)
+    return sorted(lines, key=lambda l: l["start"])
 
 
 def _ass_time(t: float) -> str:
@@ -277,6 +393,58 @@ def output_size(plan: EditPlan, w: int, h: int, preview: bool, export: dict | No
     return _even(w), _even(h)
 
 
+def _cut_graph(tl: Timeline, has_voice: bool, fps: float) -> list[str]:
+    """Trim every clip (in pieces when it has a speed ramp), apply clip speeds, and join the clips:
+    plain cuts with concat, transitions with xfade/acrossfade. Outputs [vc] and, with sound, [ac]."""
+    f = []
+    runs, cur = [], []                      # runs of clips joined by plain cuts
+    for k in range(len(tl.clips)):
+        if k and tl.ov[k] > 0:
+            runs.append(cur)
+            cur = []
+        cur.append(k)
+    runs.append(cur)
+    n_out = 0
+    labels = []                             # (video, audio, duration) per run
+    for r, run in enumerate(runs):
+        parts = []
+        for k in run:
+            for j, (s, e, sp) in enumerate(tl.pieces[k]):
+                tag = f"{k}_{j}"
+                vs = "" if abs(sp - 1) < 1e-3 else f"/{sp:.5f}"
+                f.append(f"[0:v]trim=start={s}:end={e},setpts=(PTS-STARTPTS){vs}[v{tag}]")
+                if has_voice:
+                    a = ",".join([f"atrim=start={s}:end={e}", "asetpts=PTS-STARTPTS", *_atempo_chain(sp),
+                                  "aresample=48000", "aformat=sample_fmts=fltp:channel_layouts=stereo"])
+                    f.append(f"[0:a]{a}[a{tag}]")
+                parts.append(tag)
+        n = len(parts)
+        ins = "".join(f"[v{t}]" + (f"[a{t}]" if has_voice else "") for t in parts)
+        f.append(f"{ins}concat=n={n}:v=1:a={1 if has_voice else 0}[rv{r}]" + (f"[ra{r}]" if has_voice else ""))
+        if len(runs) > 1:                   # xfade needs a constant frame rate and matching time bases
+            f.append(f"[rv{r}]settb=AVTB,fps={fps:.4f}[rf{r}]")
+            labels.append((f"rf{r}", f"ra{r}", sum(tl.durs[k] for k in run) - sum(tl.ov[k] for k in run[1:])))
+        else:
+            labels.append((f"rv{r}", f"ra{r}", 0.0))
+    if len(runs) == 1:
+        f.append("[rv0]null[vc]")
+        if has_voice:
+            f.append("[ra0]anull[ac]")
+        return f
+    v, a, acc = labels[0][0], labels[0][1], labels[0][2]
+    for r in range(1, len(runs)):
+        k = runs[r][0]
+        ov, kind = tl.ov[k], XFADE[tl.clips[k]["transition"]]
+        nv, na, d = labels[r]
+        last = r == len(runs) - 1
+        f.append(f"[{v}][{nv}]xfade=transition={kind}:duration={ov:.3f}:offset={acc - ov:.3f}"
+                 + ("[vc]" if last else f"[x{r}]"))
+        if has_voice:
+            f.append(f"[{a}][{na}]acrossfade=d={ov:.3f}:c1=tri:c2=tri" + ("[ac]" if last else f"[y{r}]"))
+        v, a, acc = f"x{r}", f"y{r}", acc + d - ov
+    return f
+
+
 def build_command(plan: EditPlan, src: Path, out: Path, workdir: Path, analysis: dict | None = None,
                   preview: bool = False, preset: str | None = None,
                   export: dict | None = None) -> tuple[list[str], dict]:
@@ -287,10 +455,12 @@ def build_command(plan: EditPlan, src: Path, out: Path, workdir: Path, analysis:
     fmt = export.get("format", "mp4")
     if fmt == "gif":                          # GIFs are for short loops: small frames keep them fast and light
         export["height"] = min(export.get("height") or 480, 480)
-    ranges = compute_timeline(plan, src, info, notes)
+    clips = compute_clips(plan, src, info, notes)
+    ranges = [(c["s"], c["e"]) for c in clips]
+    tl = Timeline(clips, plan.speed)
     has_voice = info["has_audio"] and not plan.audio.mute and fmt != "gif"
-    speed = min(max(plan.speed, 0.25), 4.0)
-    out_dur = sum(e - s for s, e in ranges) / speed
+    speed = tl.base
+    out_dur = round(tl.total, 3)
     fx, rf = plan.effects, plan.reframe
 
     inputs = ["-i", str(src)]
@@ -309,21 +479,12 @@ def build_command(plan: EditPlan, src: Path, out: Path, workdir: Path, analysis:
         images.append((im, 1 + (1 if music else 0) + len(images)))
     with_audio = (has_voice or bool(music)) and fmt != "gif"
 
-    f = []
-    for i, (s, e) in enumerate(ranges):
-        f.append(f"[0:v]trim=start={s}:end={e},setpts=PTS-STARTPTS[v{i}]")
-        if has_voice:
-            f.append(f"[0:a]atrim=start={s}:end={e},asetpts=PTS-STARTPTS[a{i}]")
-    n = len(ranges)
-    ins = "".join(f"[v{i}]" + (f"[a{i}]" if has_voice else "") for i in range(n))
-    f.append(f"{ins}concat=n={n}:v=1:a={1 if has_voice else 0}[vc]" + ("[ac]" if has_voice else ""))
+    f = _cut_graph(tl, has_voice, info.get("fps") or 30)
 
     # ---- picture: speed, stabilize, zoom, flip, reframe, size, sharpen
     sw, sh = info["width"], info["height"]
     w, h = output_size(plan, sw, sh, preview, export)
     v = []
-    if abs(speed - 1) > 1e-3:
-        v.append(f"setpts=PTS/{speed}")
     if fx.stabilize:
         v.append("deshake")
     if fx.flip:
@@ -371,7 +532,7 @@ def build_command(plan: EditPlan, src: Path, out: Path, workdir: Path, analysis:
         return lk, gains
 
     look, gains = prepare(plan.look)
-    beats = color_beats_out(plan, ranges, speed, out_dur)
+    beats = color_beats_out(plan, tl, speed, out_dur)
     if len(beats) == 1:                      # a single beat just replaces the main grade
         beat_look = beats[0][2].look.model_copy(update={"vignette": 0.0, "grain": 0.0})
         cube = write_cube(workdir / "grade.cube", *prepare(beat_look))
@@ -403,8 +564,15 @@ def build_command(plan: EditPlan, src: Path, out: Path, workdir: Path, analysis:
             prev = f"m{i}"
         f.append(f"[{prev}]" + ",".join(texture + ["format=yuv420p"]) + "[vg]")
 
-    # ---- logos / stickers
+    # ---- camera moves (keyframed zoom/pan on the finished frame, under logos and text)
     cur = "vg"
+    if fx.keyframes:
+        z, kx, ky = (motion_expr(fx.keyframes, k) for k in ("zoom", "x", "y"))
+        f.append(f"[vg]scale=w='trunc(iw*max({z},1)/2)*2':h='trunc(ih*max({z},1)/2)*2':eval=frame:flags=bicubic,"
+                 f"crop={w}:{h}:'(iw-{w})*clip({kx},0,1)':'(ih-{h})*clip({ky},0,1)',setsar=1[vk]")
+        cur = "vk"
+
+    # ---- logos / stickers
     for k, (im, idx) in enumerate(images):
         iw = _even(max(8, w * min(max(im.size, 0.02), 1.0)))
         m = int(min(w, h) * 0.04)
@@ -423,7 +591,7 @@ def build_command(plan: EditPlan, src: Path, out: Path, workdir: Path, analysis:
         if not words:
             notes.append("note: no transcript yet, so no captions (use Generate captions)")
         else:
-            lines = captions_out(words, ranges, speed, plan.captions.max_words)
+            lines = captions_out(words, tl, max_words=plan.captions.max_words)
             ass = write_ass(workdir / "captions.ass", lines, plan.captions, w, h)
             fdir = Path(font_file("sans") or "/usr/share/fonts").parent
             post.append(f"subtitles=filename={_esc(ass)}:fontsdir={_esc(fdir)}")
@@ -443,7 +611,7 @@ def build_command(plan: EditPlan, src: Path, out: Path, workdir: Path, analysis:
     if with_audio:
         voice = None
         if has_voice:
-            a = _atempo_chain(speed)
+            a = []
             if abs(plan.audio.volume - 1) > 1e-3:
                 a.append(f"volume={min(max(plan.audio.volume, 0), 3):.2f}")
             if plan.audio.denoise:
@@ -505,6 +673,7 @@ def build_command(plan: EditPlan, src: Path, out: Path, workdir: Path, analysis:
         summary["notes"] = notes
     # machine-readable timeline for editors (not printed by the CLI)
     summary["timeline"] = {"ranges": [[s, e] for s, e in ranges], "speed": speed,
+                           "clips": [{k: c[k] for k in ("speed", "ramp", "transition", "transition_sec")} for c in clips],
                            "beats": [[t, ramp, b.mood, b.look.base_look] for t, ramp, b in beats]}
     return cmd, summary
 

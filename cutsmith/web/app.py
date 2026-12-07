@@ -10,6 +10,7 @@ Long work (analysis, planning, rendering) runs as background jobs the page polls
 from __future__ import annotations
 
 import base64
+import fcntl
 import json
 import os
 import re
@@ -27,7 +28,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import datalog, settings
+from .. import clips as clipmod, datalog, settings
 from . import jobs
 from ..analyze import analyze, probe
 from ..cli import load_presets, save_preset
@@ -164,11 +165,76 @@ def _analyze_job(jid: str, pid: str):
     _set(jid, message="Analyzing footage and building the timeline")
     report = analyze(source_path(d), strips_dir=d)     # thumbnails and waveform come from the same passes
     strips = report.pop("strips", None) or make_strips(d, report)
+    old = _read(d / "analysis.json", {}) or {}
+    if old.get("transcript"):                          # re-analysis (clip added): source times stay valid
+        report["transcript"] = old["transcript"]
     _write(d / "analysis.json", report)
     meta = _read(d / "project.json", {})
     meta["strips"] = strips
     _write(d / "project.json", meta)
     return {"analysis": report}
+
+
+def _add_clip_job(jid: str, pid: str, upload: str, name: str):
+    """Append a video to the project: convert it to the project format, join, re-analyze."""
+    d = project_dir(pid)
+    clip_file = d / "incoming" / upload
+    with open(d / ".clips.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)              # one clip at a time per project
+        try:
+            meta = _read(d / "project.json", {})
+            parts = d / "parts"
+            parts.mkdir(exist_ok=True)
+            src = source_path(d)
+            old_dur = probe(src)["duration"]
+            if not meta.get("clips"):
+                _set(jid, message="Preparing your first clip for joining")
+                meta["format"] = clipmod.target_format(probe(src))
+                dur0 = clipmod.normalize(src, parts / "000.mp4", meta["format"])
+                meta["clips"] = [{"name": meta.get("name", "clip 1"), "file": "000.mp4", "start": 0.0,
+                                  "end": round(dur0, 3)}]
+            jobs.check(jid)
+            n = len(meta["clips"])
+            _set(jid, message=f"Converting {name}")
+            new = parts / f"{n:03d}.mp4"
+            clip_dur = clipmod.normalize(clip_file, new, meta["format"])
+            jobs.check(jid)
+            _set(jid, message="Joining the clips")
+            joined = d / f"joined_{n}.mp4"
+            clipmod.join([parts / c["file"] for c in meta["clips"]] + [new], joined)
+            total = probe(joined)["duration"]
+            start = meta["clips"][-1]["end"]
+            clip = {"name": Path(name).stem[:80], "file": new.name, "start": round(start, 3), "end": round(total, 3)}
+            # versions that kept "the whole video" keep exactly what they showed before
+            for vdir in version_dirs(d):
+                plan = _read(vdir / "plan.json")
+                if plan is not None and not plan.get("keep_segments"):
+                    plan["keep_segments"] = [{"start": 0.0, "end": round(old_dur, 3)}]
+                    _write(vdir / "plan.json", plan)
+            previous = meta.get("source")
+            meta["clips"].append(clip)
+            meta["source"] = joined.name
+            _write(d / "project.json", meta)
+            for f in d.glob("joined_*.mp4"):          # keep the current and previous joins (renders may use it)
+                if f.name not in (joined.name, previous):
+                    f.unlink(missing_ok=True)
+        finally:
+            clip_file.unlink(missing_ok=True)
+    _set(jid, message="Analyzing the new footage")
+    _analyze_job(jid, pid)
+    analysis = _read(d / "analysis.json")
+    words = (analysis.get("transcript") or {}).get("words")
+    if words:                                         # captions already made: add the new clip's speech
+        try:
+            from ..transcribe import transcribe
+            _set(jid, message="Adding captions for the new clip")
+            extra = transcribe(new, clip_dur)["words"]
+            analysis["transcript"]["words"] = words + [{**w, "start": round(w["start"] + start, 3),
+                                                        "end": round(w["end"] + start, 3)} for w in extra]
+            _write(d / "analysis.json", analysis)
+        except Exception as exc:                      # captions for the rest still work
+            clip["note"] = f"captions for this clip failed: {exc}"
+    return {"clip": clip, "duration": total}
 
 
 def _stopper(jid: str):
@@ -226,6 +292,9 @@ def _edit_job(jid: str, pid: str, prompt: str, planner_spec: str | None, variant
     files = [{"name": x["name"], "kind": x["kind"]} for x in list_assets(pid)]
     if files:
         analysis = {**analysis, "uploaded_files": files}
+    pclips = _read(d / "project.json", {}).get("clips") or []
+    if len(pclips) > 1:
+        analysis = {**analysis, "clips": [{"name": c["name"], "start": c["start"], "end": c["end"]} for c in pclips]}
 
     brief, prev = prompt, None
     if parent:  # follow-up instruction: give the planner the current plan to revise
@@ -340,7 +409,7 @@ def _transcribe_job(jid: str, pid: str):
 
 
 jobs.TASKS.update(analyze=_analyze_job, edit=_edit_job, manual=_manual_job, export=_export_job,
-                  transcribe=_transcribe_job)
+                  transcribe=_transcribe_job, add_clip=_add_clip_job)
 
 
 # ------------------------------------------------------------------ API
@@ -378,6 +447,22 @@ async def create_project(file: UploadFile = File(...)):
     with open(d / f"source{ext}", "wb") as out:
         shutil.copyfileobj(file.file, out, length=4 * 1024 * 1024)
     return _finish_project(pid, d, file.filename, ext)
+
+
+@app.post("/api/projects/{pid}/clips")
+async def add_clip(pid: str, file: UploadFile = File(...)):
+    """Single-request version of adding a clip (the web page uses chunked uploads with ?project=)."""
+    d = project_dir(pid)
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in VIDEO_EXT:
+        raise HTTPException(400, f"Unsupported file type '{ext or 'none'}'. Use one of: {', '.join(sorted(VIDEO_EXT))}")
+    if not _read(d / "analysis.json"):
+        raise HTTPException(409, "The first video is still being analyzed; add clips when it's ready.")
+    (d / "incoming").mkdir(exist_ok=True)
+    name = uuid.uuid4().hex[:12] + ext
+    with open(d / "incoming" / name, "wb") as out:
+        shutil.copyfileobj(file.file, out, length=4 * 1024 * 1024)
+    return {"id": pid, "job": submit("add_clip", _add_clip_job, pid, name, file.filename)}
 
 
 # ---- chunked uploads: big files in small pieces, so proxies and tunnels with request-size
@@ -447,11 +532,25 @@ async def upload_chunk(uid: str, index: int, request: Request):
 
 
 @app.post("/api/uploads/{uid}/complete")
-def complete_upload(uid: str):
+def complete_upload(uid: str, project: str | None = None):
+    """Finish an upload: a new project, or (with ?project=<id>) a clip added to the end of that project."""
     d, meta = _upload(uid)
     missing = [i for i in range(meta["chunks"]) if not (d / f"{i}.part").exists()]
     if missing:
         raise HTTPException(400, f"{len(missing)} chunk(s) missing, e.g. #{missing[0]}")
+    if project:
+        pdir = project_dir(project)
+        if not _read(pdir / "analysis.json"):
+            raise HTTPException(409, "The first video is still being analyzed; add clips when it's ready.")
+        inc = pdir / "incoming"
+        inc.mkdir(exist_ok=True)
+        name = uuid.uuid4().hex[:12] + Path(meta["filename"]).suffix.lower()
+        with open(inc / name, "wb") as out:
+            for i in range(meta["chunks"]):
+                with open(d / f"{i}.part", "rb") as part:
+                    shutil.copyfileobj(part, out, length=4 * 1024 * 1024)
+        shutil.rmtree(d)
+        return {"id": project, "job": submit("add_clip", _add_clip_job, project, name, meta["filename"])}
     pid, pdir, ext = _new_project(meta["filename"])
     with open(pdir / f"source{ext}", "wb") as out:
         for i in range(meta["chunks"]):

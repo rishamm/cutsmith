@@ -22,6 +22,9 @@ Position = Literal["top", "center", "bottom", "lower_third"]
 Font = Literal["sans", "serif", "mono"]
 TextAnimation = Literal["none", "fade", "pop", "slide_up"]
 Corner = Literal["top_left", "top_right", "bottom_left", "bottom_right", "center"]
+Transition = Literal["cut", "crossfade", "fade_black", "fade_white", "dissolve", "wipe_left", "wipe_right",
+                     "slide_left", "slide_right", "slide_up", "zoom_in", "circle", "blur", "pixelize"]
+Ramp = Literal["none", "in", "out", "both"]
 
 COLOR_NAMES = {
     "white": "#ffffff", "black": "#000000", "red": "#ef4444", "yellow": "#facc15", "orange": "#f97316",
@@ -45,6 +48,12 @@ def to_hex(value, default="#ffffff") -> str:
 class Segment(BaseModel):
     start: float = Field(description="Start time in seconds in the SOURCE video")
     end: float = Field(description="End time in seconds in the SOURCE video")
+    speed: float = Field(1.0, description="Speed of this clip, multiplied with the plan speed: 0.5 = slow motion, "
+                                          "2 = fast. 0.2-5")
+    ramp: Ramp = Field("none", description="Speed ramp: ease from normal speed into this clip's speed at its start "
+                                           "('in'), back to normal at its end ('out'), or both")
+    transition: Transition = Field("cut", description="Transition INTO this clip from the previous one")
+    transition_sec: float = Field(0.5, description="Transition length in seconds, 0.1-2")
 
 
 class SilenceRemoval(BaseModel):
@@ -149,11 +158,21 @@ class ImageOverlay(BaseModel):
     end: Optional[float] = Field(None, description="Seconds in the OUTPUT timeline, or null for the whole video")
 
 
+class Keyframe(BaseModel):
+    """A camera-move keyframe on the finished frame; the move eases smoothly between keyframes."""
+    time: float = Field(description="Seconds in the OUTPUT timeline")
+    zoom: float = Field(1.0, description="1 = whole frame, 2 = 2x punch-in. 1-4")
+    x: float = Field(0.5, description="Zoom center, 0 = left edge, 1 = right edge")
+    y: float = Field(0.5, description="Zoom center, 0 = top, 1 = bottom")
+
+
 class Effects(BaseModel):
     zoom: float = Field(1.0, description="Punch-in zoom 1.0-2.0 (crops in on the focus point)")
     flip: bool = Field(False, description="Mirror horizontally")
     sharpen: float = Field(0.0, description="0-1")
     stabilize: bool = Field(False, description="Reduce camera shake (slower render)")
+    keyframes: List[Keyframe] = Field(default_factory=list,
+                                      description="Animated zoom/pan (Ken Burns, punch-ins). Empty = no motion")
 
 
 class Transitions(BaseModel):

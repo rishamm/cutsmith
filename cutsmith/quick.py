@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from typing import Callable
 
-from .plan import COLOR_NAMES, EditPlan, TextOverlay, to_hex
+from .plan import COLOR_NAMES, EditPlan, Keyframe, Segment, TextOverlay, to_hex
 
 COLOR = r"(?P<color>#[0-9a-f]{6}\b|#[0-9a-f]{3}\b|" + "|".join(sorted(COLOR_NAMES, key=len, reverse=True)) + r")"
 TEXTWORD = r"(?:text|texts|title|titles|font|words?|letters?|overlay)"
@@ -36,6 +36,12 @@ ASPECTS = [(r"9[:x/]16|vertical|portrait|tiktok|reels?|shorts|story format|stori
            (r"original (?:size|format|aspect|shape)|no crop|uncrop", "original")]
 POSITIONS = [(r"\btop\b|\bup\b|upper", "top"), (r"center|centre|middle", "center"),
              (r"lower third", "lower_third"), (r"\bbottom\b|\bdown\b", "bottom")]
+TRANS_KIND = (r"cross ?-?fades?|crossfade|dissolves?|(?:fade|dip)s?(?: to| through)? black|"
+              r"(?:fade|dip)s?(?: to| through)? white|wipes?|slides?|zooms?|blur(?:ry)?|circles?|pixel\w*|smooth|soft|fades?")
+BETWEEN = r"between\s+(?:the\s+|all\s+|each\s+|every\s+)?(?:clips?|cuts?|shots?|scenes?|segments?|parts?|videos?)"
+TRANS_TYPES = [("black", "fade_black"), ("white", "fade_white"), ("dissolve", "dissolve"), ("wipe", "wipe_left"),
+               ("slide", "slide_left"), ("zoom", "zoom_in"), ("blur", "blur"), ("circle", "circle"),
+               ("pixel", "pixelize")]
 WORDS_NUM = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "ten": 10, "half": 0.5}
 
 
@@ -44,15 +50,27 @@ def _num(s: str) -> float:
 
 
 class Quick:
-    def __init__(self, plan: EditPlan, duration: float):
+    def __init__(self, plan: EditPlan, duration: float, clips: list | None = None):
         self.p = plan.model_copy(deep=True)
         self.duration = max(duration, 0.5)
+        self.clips = clips or []                  # project clip boundaries [(start, end)] (multi-clip projects)
         self.changes: list[str] = []
         self.needs: str | None = None
 
     # each rule: (regex, handler). A part is understood if any rule matches and consumes its meaning.
     def rules(self) -> list[tuple[str, Callable]]:
         return [
+            # transitions between clips and camera moves (before the plain "fade" / "zoom" / "slow" rules)
+            (r"(?:no|remove|without|delete|drop)\s+(?:the\s+)?(?:all\s+)?transitions?|hard cuts?|just cuts|plain cuts",
+             lambda m: self.transitions("cut")),
+            (rf"(?:(?P<kind>{TRANS_KIND})\s+)?transitions?(?:\s+{BETWEEN})?|(?P<kind2>{TRANS_KIND})\s+{BETWEEN}",
+             lambda m: self.transitions(self._trans_type(m.group("kind") or m.group("kind2") or ""))),
+            (r"(?:no|remove|stop|without)\s+(?:the\s+)?(?:camera\s+)?(?:motion|movement|moves?|keyframes?|ken burns)",
+             lambda m: self.motion(None)),
+            (r"slow(?:ly)? zoom(?:ing)? out|zoom(?:ing)? out slowly|pull(?:ing)? (?:out|back)",
+             lambda m: self.motion("out")),
+            (r"ken burns|slow(?:ly)? zoom(?:ing)?(?: in)?|zoom(?:ing)? in slowly|slow push(?: in)?|push(?:ing)? in",
+             lambda m: self.motion("in")),
             # captions
             (rf"(?:remove|no|hide|turn off|delete|without|disable)\s+(?:the\s+)?(?:auto\s+)?{CAPWORD}",
              lambda m: self.caption("enabled", False, "Captions off")),
@@ -234,6 +252,35 @@ class Quick:
     def caption_color(self, m):
         self.caption("color", to_hex(m.group("color")), f"Caption color: {m.group('color')}")
 
+    @staticmethod
+    def _trans_type(word: str) -> str:
+        return next((t for key, t in TRANS_TYPES if key in word), "crossfade")
+
+    def transitions(self, kind: str):
+        segs = self.p.keep_segments or [Segment(start=s, end=e) for s, e in self.clips]
+        if len(segs) < 2:
+            if kind == "cut":
+                return False
+            self.needs = "clips"                     # nothing to transition between yet
+            return False
+        for i, sg in enumerate(segs):
+            sg.transition = kind if i else "cut"
+        self.p.keep_segments = segs
+        self.changes.append("Plain cuts between clips" if kind == "cut"
+                            else f"{kind.replace('_', ' ').capitalize()} transitions between clips")
+
+    def motion(self, direction):
+        if direction is None:
+            if not self.p.effects.keyframes:
+                return False
+            self.p.effects.keyframes = []
+            self.changes.append("No camera motion")
+            return
+        end = round(max(self._out_duration(), 1.0), 2)
+        a, b = (1.0, 1.25) if direction == "in" else (1.25, 1.0)
+        self.p.effects.keyframes = [Keyframe(time=0, zoom=a), Keyframe(time=end, zoom=b)]
+        self.changes.append("Slow zoom in" if direction == "in" else "Slow zoom out")
+
     def frame_mode(self, mode, label):
         self.p.reframe.mode = mode
         if self.p.reframe.aspect == "original" and mode != "crop":
@@ -338,7 +385,11 @@ class Quick:
         self.changes.append(f"Max {sec:g}s long")
 
     def _out_duration(self) -> float:
-        dur = self.duration
+        from .render import Timeline
+        segs = self.p.keep_segments
+        dur = (Timeline([{"s": g.start, "e": g.end, "speed": g.speed, "ramp": g.ramp, "transition": g.transition,
+                          "transition_sec": g.transition_sec} for g in segs], self.p.speed).total
+               if segs else self.duration / max(self.p.speed, 0.25))
         if self.p.max_duration:
             dur = min(dur, self.p.max_duration)
         return dur
@@ -386,7 +437,8 @@ class NeedsFile(Exception):
         self.kind = kind
 
 
-def quick_edit(prompt: str, plan: EditPlan, duration: float) -> tuple[EditPlan, list[str]] | None:
+def quick_edit(prompt: str, plan: EditPlan, duration: float,
+               clips: list | None = None) -> tuple[EditPlan, list[str]] | None:
     """Apply a simple instruction instantly, or return None if the AI should handle it.
     Raises NeedsFile when the request asks for music but none is set."""
     text = prompt.strip()
@@ -398,7 +450,7 @@ def quick_edit(prompt: str, plan: EditPlan, duration: float) -> tuple[EditPlan, 
     parts = [p for p in SPLIT.split(masked.lower()) if p and p.strip()]
     if not parts or len(parts) > 6:
         return None
-    q = Quick(plan, duration)
+    q = Quick(plan, duration, clips)
     for part in parts:
         part = re.sub(r"\x00(\d+)\x00", lambda m: quotes[int(m.group(1))], part)
         if not q.apply_part(part):

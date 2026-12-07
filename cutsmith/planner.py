@@ -56,6 +56,15 @@ How to work:
   * effects: zoom 1.1-1.3 for a tighter shot, stabilize for shaky handheld footage, sharpen 0.2-0.4 for soft footage.
   * audio.denoise for hiss or room noise; audio.enhance_voice for talking footage.
   * text: font sans/serif/mono, outline instead of box for a modern look, animation fade/pop/slide_up.
+- Timeline tools:
+  * `clips` (when present) lists the videos joined in this project, in source seconds. keep_segments
+    may reorder them or reuse parts in any order.
+  * Each keep_segment can set speed (0.5 slow motion, 2 fast), ramp ("in"/"out"/"both" eases between
+    normal speed and that speed: use for slow-motion hits on action), and transition INTO it from the
+    previous segment ("crossfade", "fade_black", "slide_left", "zoom_in", "wipe_left", ...; "cut" = none)
+    with transition_sec 0.3-1. Prefer cuts for talking; transitions between scenes, places or days.
+  * effects.keyframes animate a zoom/pan of the finished frame: e.g. a slow push-in
+    [{time:0, zoom:1}, {time:<end>, zoom:1.2}] or a punch-in on a key moment. Times are OUTPUT seconds.
 """
 
 
