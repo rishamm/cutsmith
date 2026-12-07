@@ -41,12 +41,37 @@ How to work:
 - When asked for several versions, make them genuinely different creative directions.
 - Saved presets the user can refer to by name are listed in the brief; reproduce their
   values faithfully when asked to use one.
+- Pro tools:
+  * captions.enabled turns on subtitles from the transcript (they follow your cuts). Use them for
+    talking videos made for social media (muted autoplay). Style: outline for clean looks, box for busy
+    backgrounds, uppercase + 2-4 max_words for punchy TikTok style.
+  * When a transcript is given, use it: cut to the best lines, drop rambling and retakes, put titles
+    on key moments.
+  * music: only use a file listed in `uploaded_files` (audio). Keep duck on under speech; volume 0.15-0.3
+    with speech, 0.6-1 without.
+  * images: logos/stickers, only files listed in `uploaded_files` (images). A logo usually goes in a
+    corner at size 0.12-0.2.
+  * reframe.mode "blur" shows the whole frame on a blurred background (good for wide shots going vertical);
+    "crop" fills the frame.
+  * effects: zoom 1.1-1.3 for a tighter shot, stabilize for shaky handheld footage, sharpen 0.2-0.4 for soft footage.
+  * audio.denoise for hiss or room noise; audio.enhance_voice for talking footage.
+  * text: font sans/serif/mono, outline instead of box for a modern look, animation fade/pop/slide_up.
 """
+
+
+def _compact(analysis: dict) -> dict:
+    """The analysis for a prompt: the transcript as short timed lines instead of thousands of words."""
+    out = {k: v for k, v in analysis.items() if k != "transcript"}
+    words = (analysis.get("transcript") or {}).get("words") or []
+    if words:
+        from .transcribe import caption_lines
+        out["transcript"] = [f"[{l['start']:.1f}-{l['end']:.1f}] {l['text']}" for l in caption_lines(words, 14, 1.2)]
+    return out
 
 
 def _brief(prompt: str, analysis: dict, variants: int, presets: dict) -> str:
     parts = [f"BRIEF:\n{prompt}",
-             f"FOOTAGE ANALYSIS (JSON):\n{json.dumps(analysis, indent=1)}",
+             f"FOOTAGE ANALYSIS (JSON):\n{json.dumps(_compact(analysis), indent=1)}",
              f"Built-in base looks: {', '.join(BASE_LOOKS)}"]
     if presets:
         parts.append("USER PRESETS (JSON):\n" + json.dumps(presets, indent=1))

@@ -111,4 +111,27 @@ def validate_plan(plan: EditPlan, analysis: dict) -> tuple[EditPlan, list[str]]:
         _clamp(t, "size", 0.02, 0.2, f"text_overlays[{i}]", warns)
         texts.append(t)
     plan.text_overlays = texts
+
+    # captions, logos, effects, music, voice
+    cap = plan.captions
+    _clamp(cap, "size", 0.025, 0.15, "captions", warns)
+    cap.max_words = int(min(max(cap.max_words, 1), 12))
+    imgs = []
+    for i, im in enumerate(plan.images):
+        if not im.file.strip() or "/" in im.file or "\\" in im.file or im.file.startswith("."):
+            warns.append(f"images[{i}] has no usable file name, dropped")
+            continue
+        _clamp(im, "size", 0.03, 1.0, f"images[{i}]", warns)
+        _clamp(im, "opacity", 0.0, 1.0, f"images[{i}]", warns)
+        im.start = max(0.0, im.start)
+        imgs.append(im)
+    plan.images = imgs
+    _clamp(plan.effects, "zoom", 1.0, 3.0, "effects", warns)
+    _clamp(plan.effects, "sharpen", 0.0, 1.0, "effects", warns)
+    if plan.music.file and ("/" in plan.music.file or "\\" in plan.music.file or plan.music.file.startswith(".")):
+        warns.append("music file name not usable, music removed")
+        plan.music.file = None
+    _clamp(plan.music, "volume", 0.0, 2.0, "music", warns)
+    _clamp(plan.music, "fade_out", 0.0, 10.0, "music", warns)
+    _clamp(plan.audio, "volume", 0.0, 3.0, "audio", warns)
     return plan, warns

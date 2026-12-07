@@ -43,6 +43,20 @@ the middle, a multi-track timeline at the bottom (video with thumbnails, text, c
   crop to 9:16 / 1:1 / 4:5, change speed, fades, mute, loudness and pause removal. Changes play back instantly
   (live WebGL grade with the same LUT math as the render, and the cuts are skipped during playback); undo and redo
   with `Ctrl+Z` / `Ctrl+Shift+Z`. **Render changes** saves them as a new version.
+- **Pro tools**:
+  - **Captions**: auto-transcribed (Gemini key, or local `faster-whisper` if installed). Click a line to fix
+    a word. Pick position, size, color, words per line, box and UPPERCASE. Captions follow every cut and
+    speed change.
+  - **Music**: upload a track; it loops under the video and ducks automatically when someone speaks.
+  - **Voice cleanup**: volume, noise removal and voice enhance.
+  - **Logo / image overlays**: corner, size and opacity.
+  - **Text**: sans, serif or mono, any color, outline, and fade / pop / slide-up animations.
+  - **Framing**: crop, blurred background or black bars for 9:16 / 1:1 / 4:5.
+  - **Effects**: zoom, mirror, sharpen and stabilize.
+  - **Export**: MP4, WebM or GIF at full, 4K, 1080p, 720p or 480p, 24–60 fps, with high, standard or small quality.
+  - All of it is also available by prompt ("add captions", "blur the background", "remove background
+    noise"), mostly as instant edits.
+- **Stop** cancels a running AI plan or render at any time.
 - **Settings** (gear icon): add a Gemini or Claude key, point to an Ollama server, pick the default planner.
   Keys stay on the server and are shown masked. Missing keys, rate limits and planner errors show an alert
   with a link to Settings.

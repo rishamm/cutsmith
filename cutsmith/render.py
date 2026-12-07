@@ -12,12 +12,6 @@ from .analyze import detect_silences, probe
 from .looks import auto_exposure, balance_gains, resolve_look, write_cube
 from .plan import EditPlan
 
-FONT_CANDIDATES = [
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-    "/Library/Fonts/Arial Bold.ttf",
-    "C:/Windows/Fonts/arialbd.ttf",
-]
 def x264_preset(preview: bool) -> str:
     """Encoder speed. 'faster' keeps exports close to 'medium' quality at about twice the speed."""
     if preview:
@@ -145,42 +139,227 @@ def _atempo_chain(speed: float) -> list[str]:
     return chain
 
 
+FONTS = {
+    "sans": ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+             "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf", "/Library/Fonts/Arial Bold.ttf",
+             "C:/Windows/Fonts/arialbd.ttf"],
+    "serif": ["/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
+              "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf", "/Library/Fonts/Georgia Bold.ttf",
+              "C:/Windows/Fonts/georgiab.ttf"],
+    "mono": ["/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+             "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf", "/Library/Fonts/Courier New Bold.ttf",
+             "C:/Windows/Fonts/courbd.ttf"],
+}
+FONT_FAMILY = {"sans": "DejaVu Sans", "serif": "DejaVu Serif", "mono": "DejaVu Sans Mono"}
+QUALITY_CRF = {"high": 17, "standard": 20, "small": 25}
+
+
+def font_file(name: str) -> str | None:
+    return next((p for p in FONTS.get(name, FONTS["sans"]) if Path(p).exists()), None)
+
+
+def asset_path(name: str, src: Path) -> Path | None:
+    """Uploaded files (music, logos) live in the project's assets folder next to the source video."""
+    for cand in (Path(name), src.parent / "assets" / name, src.parent / name):
+        if cand.is_file():
+            return cand
+    return None
+
+
+def captions_out(words: list[dict], ranges, speed: float, max_words: int) -> list[dict]:
+    """Transcript words (source seconds) -> caption lines on the edited output timeline.
+    Words in removed parts are dropped, so captions always match what is heard."""
+    from .transcribe import caption_lines
+    kept = []
+    for w in words:
+        mid = (w["start"] + w["end"]) / 2
+        for s, e in ranges:
+            if s <= mid <= e:
+                kept.append({"start": source_to_output(max(w["start"], s), ranges, speed),
+                             "end": source_to_output(min(w["end"], e), ranges, speed), "text": w["text"]})
+                break
+    return caption_lines(kept, max_words)
+
+
+def _ass_time(t: float) -> str:
+    cs = int(round(max(t, 0) * 100))
+    return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
+
+
+def _ass_color(hex_: str, alpha: int = 0) -> str:
+    h = hex_.lstrip("#")
+    return f"&H{alpha:02X}{h[4:6]}{h[2:4]}{h[0:2]}".upper()
+
+
+def write_ass(path: Path, lines: list[dict], cap, w: int, h: int) -> Path:
+    """Captions as an ASS subtitle file (libass draws them: outline/box, wrapping, fast for long videos)."""
+    px = max(12, int(h * cap.size))
+    align = {"bottom": 2, "lower_third": 2, "center": 5, "top": 8}[cap.position]
+    margin_v = {"bottom": int(h * 0.12), "lower_third": int(h * 0.26), "center": 0, "top": int(h * 0.08)}[cap.position]
+    border = 3 if cap.box else 1
+    outline = max(1, px // 12) if (cap.outline or cap.box) else 0
+    back = _ass_color("#000000", 0x60 if cap.box else 0x80)
+    style = (f"Style: Cap,{FONT_FAMILY['sans']},{px},{_ass_color(cap.color)},{_ass_color(cap.color)},"
+             f"{_ass_color('#000000') if not cap.box else back},{back},-1,0,0,0,100,100,0,0,{border},{outline},"
+             f"{0 if cap.box else max(0, px // 20)},{align},{int(w * 0.06)},{int(w * 0.06)},{margin_v},1")
+    events = []
+    for ln in lines:
+        text = ln["text"].upper() if cap.uppercase else ln["text"]
+        text = text.replace("\\", "/").replace("{", "(").replace("}", ")").replace("\n", " ")
+        events.append(f"Dialogue: 0,{_ass_time(ln['start'])},{_ass_time(ln['end'])},Cap,,0,0,0,,{text}")
+    path.write_text("[Script Info]\nScriptType: v4.00+\nWrapStyle: 0\nScaledBorderAndShadow: yes\n"
+                    f"PlayResX: {w}\nPlayResY: {h}\n\n[V4+ Styles]\n"
+                    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+                    "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
+                    "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+                    f"{style}\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, "
+                    "Effect, Text\n" + "\n".join(events) + "\n", encoding="utf-8")
+    return path
+
+
+def _esc(path: Path) -> str:
+    """A file path inside a filtergraph option."""
+    return str(path).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+
+
+_FEATURES: dict[str, bool] = {}
+
+
+def _drawtext_centers_lines() -> bool:
+    """ffmpeg 6.1+ can centre each line of multi-line text (older versions left-align them)."""
+    if "align" not in _FEATURES:
+        out = subprocess.run(["ffmpeg", "-hide_banner", "-h", "filter=drawtext"], capture_output=True, text=True)
+        _FEATURES["align"] = "text_align" in out.stdout
+    return _FEATURES["align"]
+
+
+def _text_filter(t, i: int, w: int, h: int, workdir: Path) -> str:
+    text, px = _fit_text(t.text, w, h, t.size)
+    tf = workdir / f"text{i}.txt"
+    tf.write_text(text)
+    t0, t1, d = t.start, t.end, 0.35
+    ramp = f"min(1,max(0,(t-{t0})/{d}))"
+    ypos = {"top": "h*0.08", "center": "(h-text_h)/2", "bottom": "h*0.85-text_h", "lower_third": "h*0.72"}[t.position]
+    size = str(px)
+    if t.animation == "slide_up":
+        ypos = f"{ypos}+(1-{ramp})*h*0.06"
+    if t.animation == "pop":
+        size = f"'{px}*(0.55+0.45*min(1,max(0,(t-{t0})/0.22)))'"
+    draw = (f"drawtext=textfile={_esc(tf)}:fontsize={size}:line_spacing={px // 5}:"
+            f"fontcolor=0x{t.color.lstrip('#')}:x=(w-text_w)/2:y='{ypos}':enable='between(t,{t0},{t1})'")
+    if t.animation in ("fade", "slide_up", "pop"):
+        out = f"min(1,max(0,({t1}-t)/{d}))"
+        draw += f":alpha='min({ramp},{out})'"
+    if (font := font_file(t.font)):
+        draw += f":fontfile={_esc(Path(font))}"
+    if "\n" in text and _drawtext_centers_lines():
+        draw += ":text_align=C"
+    if t.box:
+        draw += ":box=1:boxcolor=black@0.45:boxborderw=18"
+    if t.outline:
+        draw += f":borderw={max(2, px // 14)}:bordercolor=black@0.85"
+    return draw
+
+
+def output_size(plan: EditPlan, w: int, h: int, preview: bool, export: dict | None) -> tuple[int, int]:
+    """Frame size after reframing and the preview/export resolution cap."""
+    if plan.reframe.aspect in ASPECTS:
+        target = ASPECTS[plan.reframe.aspect]
+        if plan.reframe.mode == "crop":
+            w, h = (h * target, h) if w / h > target else (w, w / target)
+        else:                                   # whole frame on a background: keep the long side
+            long = max(w, h)
+            w, h = (long, long / target) if target >= 1 else (long * target, long)
+    cap = 540 if preview else (export or {}).get("height")
+    if cap and min(w, h) > cap:
+        k = cap / min(w, h)
+        w, h = w * k, h * k
+    return _even(w), _even(h)
+
+
 def build_command(plan: EditPlan, src: Path, out: Path, workdir: Path, analysis: dict | None = None,
-                  preview: bool = False, preset: str | None = None) -> tuple[list[str], dict]:
+                  preview: bool = False, preset: str | None = None,
+                  export: dict | None = None) -> tuple[list[str], dict]:
+    """export: optional {"height": 1080, "fps": 30, "quality": "high|standard|small", "format": "mp4|webm|gif"}"""
     info = probe(src)
     notes: list[str] = []
+    export = dict(export or {})
+    fmt = export.get("format", "mp4")
+    if fmt == "gif":                          # GIFs are for short loops: small frames keep them fast and light
+        export["height"] = min(export.get("height") or 480, 480)
     ranges = compute_timeline(plan, src, info, notes)
-    has_audio = info["has_audio"] and not plan.audio.mute
+    has_voice = info["has_audio"] and not plan.audio.mute and fmt != "gif"
     speed = min(max(plan.speed, 0.25), 4.0)
     out_dur = sum(e - s for s, e in ranges) / speed
+    fx, rf = plan.effects, plan.reframe
+
+    inputs = ["-i", str(src)]
+    music = asset_path(plan.music.file, src) if plan.music.file else None
+    if plan.music.file and not music:
+        notes.append(f"note: music file '{plan.music.file}' not found; rendered without music")
+    if music:
+        inputs += ["-stream_loop", "-1", "-i", str(music)]
+    images = []                               # (overlay, ffmpeg input index)
+    for im in plan.images:
+        path = asset_path(im.file, src)
+        if not path:
+            notes.append(f"note: image '{im.file}' not found; skipped")
+            continue
+        inputs += ["-loop", "1", "-i", str(path)]
+        images.append((im, 1 + (1 if music else 0) + len(images)))
+    with_audio = (has_voice or bool(music)) and fmt != "gif"
 
     f = []
     for i, (s, e) in enumerate(ranges):
         f.append(f"[0:v]trim=start={s}:end={e},setpts=PTS-STARTPTS[v{i}]")
-        if has_audio:
+        if has_voice:
             f.append(f"[0:a]atrim=start={s}:end={e},asetpts=PTS-STARTPTS[a{i}]")
     n = len(ranges)
-    ins = "".join(f"[v{i}]" + (f"[a{i}]" if has_audio else "") for i in range(n))
-    f.append(f"{ins}concat=n={n}:v=1:a={1 if has_audio else 0}[vc]" + ("[ac]" if has_audio else ""))
+    ins = "".join(f"[v{i}]" + (f"[a{i}]" if has_voice else "") for i in range(n))
+    f.append(f"{ins}concat=n={n}:v=1:a={1 if has_voice else 0}[vc]" + ("[ac]" if has_voice else ""))
 
-    # ---- video chain
+    # ---- picture: speed, stabilize, zoom, flip, reframe, size, sharpen
+    sw, sh = info["width"], info["height"]
+    w, h = output_size(plan, sw, sh, preview, export)
     v = []
     if abs(speed - 1) > 1e-3:
         v.append(f"setpts=PTS/{speed}")
-    w, h = info["width"], info["height"]
-    if plan.reframe.aspect in ASPECTS:
-        target = ASPECTS[plan.reframe.aspect]
-        if w / h > target:
-            cw, ch = _even(h * target), _even(h)
+    if fx.stabilize:
+        v.append("deshake")
+    if fx.flip:
+        v.append("hflip")
+    zoom = min(max(fx.zoom, 1.0), 3.0)
+    fxp, fyp = min(max(rf.focus_x, 0), 1), min(max(rf.focus_y, 0), 1)
+    if rf.aspect in ASPECTS and rf.mode == "crop":
+        target = ASPECTS[rf.aspect]
+        cw, ch = (sh * target, sh) if sw / sh > target else (sw, sw / target)
+        cw, ch = _even(cw / zoom), _even(ch / zoom)
+        v.append(f"crop={cw}:{ch}:{int((sw - cw) * fxp)}:{int((sh - ch) * fyp)}")
+        v.append(f"scale={w}:{h}:flags=lanczos")
+        f.append("[vc]" + ",".join(v) + "[vr]")
+    else:
+        if zoom > 1.001:
+            cw, ch = _even(sw / zoom), _even(sh / zoom)
+            v.append(f"crop={cw}:{ch}:{int((sw - cw) * fxp)}:{int((sh - ch) * fyp)}")
+        if rf.aspect in ASPECTS:                 # whole frame on a blurred or black background
+            fit = f"scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,setsar=1"
+            if rf.mode == "black":
+                f.append("[vc]" + ",".join(v + [fit, f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black"]) + "[vr]")
+            else:
+                bw, bh = _even(w / 4), _even(h / 4)
+                r = max(1, min(12, min(bw, bh) // 4 - 1))   # boxblur limit: half the chroma plane
+                f.append("[vc]" + ",".join(v + ["split=2"]) + "[bgs][fgs]")
+                f.append(f"[bgs]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},"
+                         f"boxblur={r}:3,scale={w}:{h},setsar=1[bg]")
+                f.append(f"[fgs]{fit}[fg]")
+                f.append("[bg][fg]overlay=(W-w)/2:(H-h)/2[vr]")
         else:
-            cw, ch = _even(w), _even(w / target)
-        x = int((w - cw) * min(max(plan.reframe.focus_x, 0), 1))
-        y = int((h - ch) * min(max(plan.reframe.focus_y, 0), 1))
-        v.append(f"crop={cw}:{ch}:{x}:{y}")
-        w, h = cw, ch
-    if preview and h > 540:
-        w, h = _even(w * 540 / h), 540
-    v.append(f"scale={_even(w)}:{_even(h)}:flags=lanczos")
+            f.append("[vc]" + ",".join(v + [f"scale={w}:{h}:flags=lanczos"]) + "[vr]")
+    pre = []
+    if fx.sharpen > 0:
+        pre.append(f"unsharp=5:5:{min(fx.sharpen, 1) * 1.6:.2f}")
+    if export.get("fps"):
+        pre.append(f"fps={int(export['fps'])}")
 
     stats = (analysis or {}).get("color", {})
 
@@ -199,74 +378,127 @@ def build_command(plan: EditPlan, src: Path, out: Path, workdir: Path, analysis:
     else:
         cube = write_cube(workdir / "grade.cube", look, gains)
 
-    post = []                                # filters applied after grading
+    texture = []                             # filters applied right after grading
     if look.vignette > 0:
-        post.append(f"vignette=angle={min(look.vignette, 1) * math.pi / 3:.4f}")
+        texture.append(f"vignette=angle={min(look.vignette, 1) * math.pi / 3:.4f}")
     if look.grain > 0:
-        post.append(f"noise=alls={int(min(look.grain, 1) * 22)}:allf=t")
+        texture.append(f"noise=alls={int(min(look.grain, 1) * 22)}:allf=t")
 
-    font = next((p for p in FONT_CANDIDATES if Path(p).exists()), None)
-    for i, t in enumerate(plan.text_overlays):
-        text, px = _fit_text(t.text, _even(w), _even(h), t.size)
-        tf = workdir / f"text{i}.txt"
-        tf.write_text(text)
-        ypos = {"top": "h*0.08", "center": "(h-text_h)/2", "bottom": "h*0.85-text_h",
-                "lower_third": "h*0.72"}[t.position]
-        draw = (f"drawtext=textfile={tf}:fontsize={px}:line_spacing={px // 5}:fontcolor=0x{t.color.lstrip('#')}:"
-                f"x=(w-text_w)/2:y={ypos}:enable='between(t,{t.start},{t.end})'")
-        if font:
-            draw += f":fontfile={font}"
-        if t.box:
-            draw += ":box=1:boxcolor=black@0.45:boxborderw=18"
-        post.append(draw)
-
-    tr = plan.transitions
-    if tr.fade_in > 0:
-        post.append(f"fade=t=in:st=0:d={tr.fade_in}")
-    if tr.fade_out > 0:
-        post.append(f"fade=t=out:st={max(0, out_dur - tr.fade_out):.3f}:d={tr.fade_out}")
-    post.append("format=yuv420p")
-
+    # ---- grade -> [vg]
     if len(beats) < 2:
-        f.append("[vc]" + ",".join(v + [f"lut3d=file={cube}:interp=tetrahedral"] + post) + "[vout]")
+        f.append("[vr]" + ",".join(pre + [f"lut3d=file={_esc(cube)}:interp=tetrahedral"] + texture) + "[vg]")
     else:
         # Color script: grade N copies with N LUTs, then crossfade between them over time.
         n_b = len(beats)
-        f.append("[vc]" + ",".join(v + ["format=gbrp", f"split={n_b}"]) + "".join(f"[g{i}]" for i in range(n_b)))
+        f.append("[vr]" + ",".join(pre + ["format=gbrp", f"split={n_b}"]) + "".join(f"[g{i}]" for i in range(n_b)))
         for i, (_, _, beat) in enumerate(beats):
             beat_look = beat.look.model_copy(update={"vignette": 0.0, "grain": 0.0})
             bcube = write_cube(workdir / f"beat{i}.cube", *prepare(beat_look))
-            f.append(f"[g{i}]lut3d=file={bcube}:interp=tetrahedral,format=gbrp[l{i}]")
+            f.append(f"[g{i}]lut3d=file={_esc(bcube)}:interp=tetrahedral,format=gbrp[l{i}]")
         prev = "l0"
         for i in range(1, n_b):
             t0, dur = beats[i][0], max(beats[i][1], 0.04)
             weight = f"clip((T-{t0:.3f})/{dur:.3f},0,1)"
             f.append(f"[{prev}][l{i}]blend=all_expr='A*(1-{weight})+B*{weight}'[m{i}]")
             prev = f"m{i}"
-        f.append(f"[{prev}]" + ",".join(post) + "[vout]")
+        f.append(f"[{prev}]" + ",".join(texture + ["format=yuv420p"]) + "[vg]")
 
-    # ---- audio chain
-    if has_audio:
-        a = _atempo_chain(speed)
-        if plan.audio.normalize:
-            a.append(f"loudnorm=I={plan.audio.target_lufs}:TP=-1.5:LRA=11")
-        if tr.fade_in > 0:
-            a.append(f"afade=t=in:st=0:d={tr.fade_in}")
-        if tr.fade_out > 0:
-            a.append(f"afade=t=out:st={max(0, out_dur - tr.fade_out):.3f}:d={tr.fade_out}")
-        a.append("aresample=48000")
-        f.append("[ac]" + ",".join(a) + "[aout]")
+    # ---- logos / stickers
+    cur = "vg"
+    for k, (im, idx) in enumerate(images):
+        iw = _even(max(8, w * min(max(im.size, 0.02), 1.0)))
+        m = int(min(w, h) * 0.04)
+        x, y = {"top_left": (f"{m}", f"{m}"), "top_right": (f"W-w-{m}", f"{m}"),
+                "bottom_left": (f"{m}", f"H-h-{m}"), "bottom_right": (f"W-w-{m}", f"H-h-{m}"),
+                "center": ("(W-w)/2", "(H-h)/2")}[im.position]
+        end = im.end if im.end is not None else out_dur + 1
+        f.append(f"[{idx}:v]scale={iw}:-2,format=rgba,colorchannelmixer=aa={min(max(im.opacity, 0), 1):.2f}[img{k}]")
+        f.append(f"[{cur}][img{k}]overlay={x}:{y}:shortest=1:enable='between(t,{im.start},{end})'[ov{k}]")
+        cur = f"ov{k}"
+
+    # ---- text, captions, fades
+    post = [_text_filter(t, i, w, h, workdir) for i, t in enumerate(plan.text_overlays)]
+    words = ((analysis or {}).get("transcript") or {}).get("words") or []
+    if plan.captions.enabled:
+        if not words:
+            notes.append("note: no transcript yet, so no captions (use Generate captions)")
+        else:
+            lines = captions_out(words, ranges, speed, plan.captions.max_words)
+            ass = write_ass(workdir / "captions.ass", lines, plan.captions, w, h)
+            fdir = Path(font_file("sans") or "/usr/share/fonts").parent
+            post.append(f"subtitles=filename={_esc(ass)}:fontsdir={_esc(fdir)}")
+    tr = plan.transitions
+    if tr.fade_in > 0:
+        post.append(f"fade=t=in:st=0:d={tr.fade_in}")
+    if tr.fade_out > 0:
+        post.append(f"fade=t=out:st={max(0, out_dur - tr.fade_out):.3f}:d={tr.fade_out}")
+    post.append("format=yuv420p")
+    if fmt == "gif":
+        gw = min(w, 480)
+        post = post[:-1] + [f"fps={min(int(export.get('fps') or 12), 15)}", f"scale={_even(gw)}:-2:flags=lanczos",
+                            "split=2[gp1][gp2];[gp1]palettegen=stats_mode=diff[pal];[gp2][pal]paletteuse=dither=bayer:bayer_scale=4"]
+    f.append(f"[{cur}]" + ",".join(post) + "[vout]")
+
+    # ---- sound: voice cleanup, music, ducking
+    if with_audio:
+        voice = None
+        if has_voice:
+            a = _atempo_chain(speed)
+            if abs(plan.audio.volume - 1) > 1e-3:
+                a.append(f"volume={min(max(plan.audio.volume, 0), 3):.2f}")
+            if plan.audio.denoise:
+                a.append("afftdn=nf=-25:tn=1")
+            if plan.audio.enhance_voice:
+                a += ["highpass=f=80", "equalizer=f=250:t=q:w=1:g=-2", "equalizer=f=3500:t=q:w=1.2:g=3",
+                      "acompressor=threshold=0.08:ratio=3:attack=8:release=180:makeup=1.6"]
+            if plan.audio.normalize:
+                a.append(f"loudnorm=I={plan.audio.target_lufs}:TP=-1.5:LRA=11")
+            if tr.fade_in > 0:
+                a.append(f"afade=t=in:st=0:d={tr.fade_in}")
+            if tr.fade_out > 0:
+                a.append(f"afade=t=out:st={max(0, out_dur - tr.fade_out):.3f}:d={tr.fade_out}")
+            a.append("aresample=48000")
+            f.append("[ac]" + ",".join(a) + "[voice]")
+            voice = "voice"
+        if music:
+            mu = plan.music
+            m = [f"atrim=0:{out_dur:.3f}", "asetpts=PTS-STARTPTS", f"volume={min(max(mu.volume, 0), 2):.2f}",
+                 "aresample=48000", "aformat=channel_layouts=stereo"]
+            if tr.fade_in > 0:
+                m.append(f"afade=t=in:st=0:d={tr.fade_in}")
+            if mu.fade_out > 0:
+                m.append(f"afade=t=out:st={max(0, out_dur - mu.fade_out):.3f}:d={mu.fade_out}")
+            f.append("[1:a]" + ",".join(m) + "[mus]")
+            if voice and mu.duck:
+                f.append("[voice]asplit=2[vmix][vkey]")
+                f.append("[mus][vkey]sidechaincompress=threshold=0.02:ratio=10:attack=15:release=400[duck]")
+                f.append("[vmix][duck]amix=inputs=2:duration=first:normalize=0[aout]")
+            elif voice:
+                f.append("[voice][mus]amix=inputs=2:duration=first:normalize=0[aout]")
+            else:
+                f.append(f"[mus]apad,atrim=0:{out_dur:.3f}[aout]")
+        else:
+            f[-1] = f[-1].replace("[voice]", "[aout]")
 
     graph = workdir / "graph.txt"
     graph.write_text(";\n".join(f))
-    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(src),
+    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *inputs,
            "-filter_complex_script", str(graph), "-map", "[vout]"]
-    if has_audio:
-        cmd += ["-map", "[aout]", "-c:a", "aac", "-b:a", "160k"]
-    cmd += ["-c:v", "libx264", "-preset", preset or x264_preset(preview),
-            "-crf", "23" if preview else "19", "-movflags", "+faststart", str(out)]
+    crf = QUALITY_CRF.get(export.get("quality", ""), 23 if preview else 19)
+    if fmt == "gif":
+        cmd += ["-loop", "0", str(out)]
+    elif fmt == "webm":
+        if with_audio:
+            cmd += ["-map", "[aout]", "-c:a", "libopus", "-b:a", "128k"]
+        cmd += ["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", str(crf + 12), "-deadline", "realtime",
+                "-cpu-used", "8", "-row-mt", "1", "-t", f"{out_dur:.3f}", str(out)]
+    else:
+        if with_audio:
+            cmd += ["-map", "[aout]", "-c:a", "aac", "-b:a", "160k"]
+        cmd += ["-c:v", "libx264", "-preset", preset or x264_preset(preview), "-crf", str(crf),
+                "-t", f"{out_dur:.3f}", "-movflags", "+faststart", str(out)]
     summary = {"segments": len(ranges), "source_kept_sec": round(sum(e - s for s, e in ranges), 2),
-               "output_sec": round(out_dur, 2), "size": f"{_even(w)}x{_even(h)}", "lut": str(cube)}
+               "output_sec": round(out_dur, 2), "size": f"{w}x{h}", "lut": str(cube)}
     if beats:
         summary["color_script"] = [f"{t:.1f}s {b.mood}" for t, _, b in beats]
     if notes:
@@ -301,10 +533,12 @@ def _run_ffmpeg(cmd: list[str], should_stop=None) -> tuple[int, str]:
 
 
 def render(plan: EditPlan, src: Path, out: Path, analysis: dict | None = None, preview=False,
-           keep_lut: Path | None = None, preset: str | None = None, should_stop=None) -> dict:
-    """should_stop: optional callable polled during the render; returning True kills ffmpeg."""
+           keep_lut: Path | None = None, preset: str | None = None, should_stop=None,
+           export: dict | None = None) -> dict:
+    """should_stop: optional callable polled during the render; returning True kills ffmpeg.
+    export: resolution/fps/quality/format options for the final file (see build_command)."""
     with tempfile.TemporaryDirectory(prefix="cutsmith-") as tmp:
-        cmd, summary = build_command(plan, src, out, Path(tmp), analysis, preview, preset)
+        cmd, summary = build_command(plan, src, out, Path(tmp), analysis, preview, preset, export)
         code, stderr = _run_ffmpeg(cmd, should_stop)
         if code != 0:
             raise RuntimeError(f"ffmpeg failed:\n{stderr[-2000:]}")

@@ -15,7 +15,8 @@ from typing import Callable
 from .plan import COLOR_NAMES, EditPlan, TextOverlay, to_hex
 
 COLOR = r"(?P<color>#[0-9a-f]{6}\b|#[0-9a-f]{3}\b|" + "|".join(sorted(COLOR_NAMES, key=len, reverse=True)) + r")"
-TEXTWORD = r"(?:text|texts|title|titles|caption|captions|font|words?|letters?|subtitles?|overlay)"
+TEXTWORD = r"(?:text|texts|title|titles|font|words?|letters?|overlay)"
+CAPWORD = r"(?:captions?|subtitles?|subs)"
 QUOTED = r"[\"'“”‘’](?P<q>[^\"'“”‘’]{1,80})[\"'“”‘’]"
 FILLER = re.compile(r"\b(?:please|pls|can you|could you|i want|i'd like|i would like|now|also|just|the|a|an|"
                     r"make|it|its|it's|this|video|clip|to|be|set|change|turn|into|in|all|my|more|bit|little|"
@@ -47,10 +48,57 @@ class Quick:
         self.p = plan.model_copy(deep=True)
         self.duration = max(duration, 0.5)
         self.changes: list[str] = []
+        self.needs: str | None = None
 
     # each rule: (regex, handler). A part is understood if any rule matches and consumes its meaning.
     def rules(self) -> list[tuple[str, Callable]]:
         return [
+            # captions
+            (rf"(?:remove|no|hide|turn off|delete|without|disable)\s+(?:the\s+)?(?:auto\s+)?{CAPWORD}",
+             lambda m: self.caption("enabled", False, "Captions off")),
+            (rf"{CAPWORD}.*\b(?:upper ?case|all caps|capitals|caps)\b|\b(?:upper ?case|all caps)\b.*{CAPWORD}",
+             lambda m: self.caption("uppercase", True, "Captions in capitals")),
+            (rf"{CAPWORD}.*\b(?:top)\b", lambda m: self.caption("position", "top", "Captions at the top")),
+            (rf"{CAPWORD}.*\b(?:center|centre|middle)\b", lambda m: self.caption("position", "center", "Captions in the middle")),
+            (rf"{CAPWORD}.*\b(?:bigger|larger)\b", lambda m: self.caption("size", min(0.12, self.p.captions.size * 1.3), "Bigger captions")),
+            (rf"{CAPWORD}.*\b(?:smaller)\b", lambda m: self.caption("size", max(0.03, self.p.captions.size * 0.77), "Smaller captions")),
+            (rf"{CAPWORD}.*{COLOR}", self.caption_color),
+            (rf"{COLOR}\s+{CAPWORD}", self.caption_color),
+            (rf"(?:add|generate|create|make|show|turn on|enable|put|auto|with|need)?\s*(?:auto(?:matic)?\s+)?{CAPWORD}",
+             lambda m: self.caption("enabled", True, "Captions on")),
+            # framing and effects
+            (r"blur(?:red|ry)?\s+(?:the\s+)?(?:background|bg|sides|bars|edges)|(?:background|bg)\s+blur",
+             lambda m: self.frame_mode("blur", "Blurred background")),
+            (r"black (?:bars|background|borders)|letterbox|fit (?:the )?whole|show (?:the )?whole (?:frame|video)|don't crop|no crop(?:ping)?",
+             lambda m: self.frame_mode("black", "Whole frame, black background")),
+            (r"(?:fill|crop)\s+(?:the\s+)?(?:frame|screen)", lambda m: self.frame_mode("crop", "Fill the frame")),
+            (r"stabili[sz]e|steady|less shak(?:y|e)|remove (?:the )?shak(?:e|ing)|smooth (?:out )?(?:the )?camera",
+             lambda m: self.effect("stabilize", True, "Stabilized")),
+            (r"\b(?:flip|mirror)\b", lambda m: self.effect("flip", not self.p.effects.flip, "Mirrored")),
+            (r"zoom(?:ed)? out|wider|no zoom|unzoom", lambda m: self.effect("zoom", 1.0, "No zoom")),
+            (r"zoom(?:ed)?(?: in)?|punch(?: ?in)?|closer|tighter", lambda m: self.effect("zoom", round(min(2.0, max(self.p.effects.zoom, 1.0) + 0.2), 2), "Zoomed in")),
+            (r"sharpen|sharper|crisp(?:er)?|clearer (?:picture|image|video)",
+             lambda m: self.effect("sharpen", max(self.p.effects.sharpen, 0.4), "Sharper")),
+            # sound
+            (r"(?:remove|reduce|cut|clean|less|no|kill)\s+(?:the\s+)?(?:background\s+)?(?:noise|hiss|hum|static)|denoise|noise reduction|clean (?:up )?(?:the )?(?:audio|sound)",
+             lambda m: self.audio("denoise", True, "Background noise reduced")),
+            (r"(?:enhance|improve|clearer|better|boost)\s+(?:the\s+)?(?:voice|speech|vocals?|audio|sound)|voice (?:enhance|boost)|studio (?:sound|voice|quality)",
+             lambda m: self.audio("enhance_voice", True, "Voice enhanced")),
+            (r"(?:remove|no|delete|without|stop)\s+(?:the\s+)?(?:background\s+)?music", self.music_off),
+            (r"(?:music|song)\b.*\b(?:louder|up|higher)|louder music|more music", lambda m: self.music_vol(1.5)),
+            (r"(?:music|song)\b.*\b(?:quieter|softer|down|lower)|quieter music|less music", lambda m: self.music_vol(0.6)),
+            (r"(?:add|put|use|with|play)\b.*\b(?:music|song|soundtrack|beat)", self.music_needs_file),
+            # text style
+            (rf"(?:{TEXTWORD}).*\b(?:outline|stroke|border)|outline(?:d)?\s+(?:the\s+)?(?:{TEXTWORD})",
+             lambda m: self.text_set("outline", True, "Text outline")),
+            (rf"(?:{TEXTWORD}).*\b(?:serif|classic|elegant)\b|\b(?:serif|classic|elegant)\s+(?:font\s+)?(?:{TEXTWORD})",
+             lambda m: self.text_set("font", "serif", "Serif font")),
+            (rf"(?:{TEXTWORD}).*\b(?:mono|monospace|typewriter|code)\b|\b(?:mono|monospace|typewriter)\s+(?:font\s+)?(?:{TEXTWORD})",
+             lambda m: self.text_set("font", "mono", "Mono font")),
+            (rf"(?:{TEXTWORD}).*\b(?:fade|fades|fading)\b|fade (?:the )?(?:{TEXTWORD})", lambda m: self.text_set("animation", "fade", "Text fades in and out")),
+            (rf"(?:{TEXTWORD}).*\b(?:pop|pops|bounce|zoom)\b|pop (?:the )?(?:{TEXTWORD})", lambda m: self.text_set("animation", "pop", "Text pops in")),
+            (rf"(?:{TEXTWORD}).*\b(?:slide|slides|rise|rises)\b|slide (?:the )?(?:{TEXTWORD})", lambda m: self.text_set("animation", "slide_up", "Text slides up")),
+            (rf"(?:{TEXTWORD}).*\b(?:no animation|static|still)\b", lambda m: self.text_set("animation", "none", "No text animation")),
             (rf"(?:add|put|insert|create|write|show)\b.*?(?:{TEXTWORD}|heading|caption)?.*?{QUOTED}", self.add_text),
             (rf"(?:{TEXTWORD})\b.*?\b(?:say|says|read|reads|to)\s+{QUOTED}", self.rename_text),
             (rf"(?:rename|retitle|replace)\b.*?{QUOTED}", self.rename_text),
@@ -177,6 +225,50 @@ class Quick:
             t.position = pos
         self.changes.append(f"Text moved to the {pos.replace('_', ' ')}")
 
+    def caption(self, field, value, label):
+        setattr(self.p.captions, field, value)
+        if field != "enabled":
+            self.p.captions.enabled = True
+        self.changes.append(label)
+
+    def caption_color(self, m):
+        self.caption("color", to_hex(m.group("color")), f"Caption color: {m.group('color')}")
+
+    def frame_mode(self, mode, label):
+        self.p.reframe.mode = mode
+        if self.p.reframe.aspect == "original" and mode != "crop":
+            self.p.reframe.aspect = "9:16"           # a background only shows when the format changes
+            label += " (9:16)"
+        self.changes.append(label)
+
+    def effect(self, field, value, label):
+        setattr(self.p.effects, field, value)
+        self.changes.append(label)
+
+    def music_off(self, m):
+        if not self.p.music.file:
+            return False
+        self.p.music.file = None
+        self.changes.append("Music removed")
+
+    def music_vol(self, k):
+        if not self.p.music.file:
+            return False
+        self.p.music.volume = round(min(1.5, max(0.03, self.p.music.volume * k)), 2)
+        self.changes.append("Music louder" if k > 1 else "Music quieter")
+
+    def music_needs_file(self, m):
+        # music can't be invented: the person uploads a track in the Audio panel
+        self.needs = "music"
+        return False
+
+    def text_set(self, field, value, label):
+        if not self._texts():
+            return False
+        for t in self._texts():
+            setattr(t, field, value)
+        self.changes.append(label)
+
     def look(self, label, **kw):
         for k, v in kw.items():
             setattr(self.p.look, k, v)
@@ -253,28 +345,50 @@ class Quick:
 
     # ---------------------------------------------------------- driver
     def apply_part(self, part: str) -> bool:
-        for pattern, handler in self.rules():
-            m = re.search(pattern, part)
-            if m:
-                before = len(self.changes)
-                if handler(m) is False or len(self.changes) == before:
-                    return False
-                # whatever is left after removing the matched words and filler must be empty
-                rest = FILLER.sub(" ", (part[:m.start()] + " " + part[m.end():]))
-                rest = re.sub(r"[^a-z0-9#]+", " ", rest).strip()
-                if rest and not re.fullmatch(r"(?:(?:and|with|but|then|too|as well|please|thanks?|thank you|"
-                                             r"version|again|here|there|everything|everywhere|one|on|on screen|"
-                                             r"at|start|beginning|end|text|title|[0-9.]+|s|x)\s*)+", rest):
-                    return False
+        """Apply every instruction in one phrase ("vertical with blurred background" has two).
+        True only if nothing meaningful is left over."""
+        rest, hits = part, 0
+        for _ in range(4):
+            found = None
+            for pattern, handler in self.rules():
+                m = re.search(pattern, rest)
+                if m and m.group(0).strip():
+                    found = (m, handler)
+                    break
+            if not found:
+                break
+            m, handler = found
+            before = len(self.changes)
+            if handler(m) is False or len(self.changes) == before:
+                return False
+            hits += 1
+            rest = rest[:m.start()] + " " + rest[m.end():]
+            if _leftover_is_filler(rest):
                 return True
-        return False
+        return hits > 0 and _leftover_is_filler(rest)
+
+
+def _leftover_is_filler(rest: str) -> bool:
+    rest = re.sub(r"[^a-z0-9#]+", " ", FILLER.sub(" ", rest)).strip()
+    return not rest or bool(re.fullmatch(
+        r"(?:(?:and|with|but|then|too|as well|please|thanks?|thank you|version|again|here|there|everything|"
+        r"everywhere|one|on|on screen|at|start|beginning|end|text|title|[0-9.]+|s|x)\s*)+", rest))
 
 
 SPLIT = re.compile(r"\s*(?:,|;|\.(?!\d)|\band then\b|\bthen\b|\bplus\b|\balso\b|\band\b(?! (?:white|out|in|orange)\b))\s*")
 
 
+class NeedsFile(Exception):
+    """The request needs a file the person must upload first (e.g. music)."""
+
+    def __init__(self, kind: str):
+        super().__init__(kind)
+        self.kind = kind
+
+
 def quick_edit(prompt: str, plan: EditPlan, duration: float) -> tuple[EditPlan, list[str]] | None:
-    """Apply a simple instruction instantly, or return None if the AI should handle it."""
+    """Apply a simple instruction instantly, or return None if the AI should handle it.
+    Raises NeedsFile when the request asks for music but none is set."""
     text = prompt.strip()
     if not text or len(text) > 300:
         return None
@@ -288,5 +402,7 @@ def quick_edit(prompt: str, plan: EditPlan, duration: float) -> tuple[EditPlan, 
     for part in parts:
         part = re.sub(r"\x00(\d+)\x00", lambda m: quotes[int(m.group(1))], part)
         if not q.apply_part(part):
+            if q.needs:
+                raise NeedsFile(q.needs)
             return None
     return q.p, q.changes
