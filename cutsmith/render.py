@@ -277,13 +277,37 @@ def build_command(plan: EditPlan, src: Path, out: Path, workdir: Path, analysis:
     return cmd, summary
 
 
+class RenderStopped(Exception):
+    """The render was stopped on request (should_stop returned True)."""
+
+
+def _run_ffmpeg(cmd: list[str], should_stop=None) -> tuple[int, str]:
+    if should_stop is None:
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        return res.returncode, res.stderr
+    with tempfile.TemporaryFile("w+") as err:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=err, text=True)
+        while True:
+            try:
+                code = proc.wait(timeout=0.3)
+                break
+            except subprocess.TimeoutExpired:
+                if should_stop():
+                    proc.kill()
+                    proc.wait()
+                    raise RenderStopped()
+        err.seek(0)
+        return code, err.read()
+
+
 def render(plan: EditPlan, src: Path, out: Path, analysis: dict | None = None, preview=False,
-           keep_lut: Path | None = None, preset: str | None = None) -> dict:
+           keep_lut: Path | None = None, preset: str | None = None, should_stop=None) -> dict:
+    """should_stop: optional callable polled during the render; returning True kills ffmpeg."""
     with tempfile.TemporaryDirectory(prefix="cutsmith-") as tmp:
         cmd, summary = build_command(plan, src, out, Path(tmp), analysis, preview, preset)
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        if res.returncode != 0:
-            raise RuntimeError(f"ffmpeg failed:\n{res.stderr[-2000:]}")
+        code, stderr = _run_ffmpeg(cmd, should_stop)
+        if code != 0:
+            raise RuntimeError(f"ffmpeg failed:\n{stderr[-2000:]}")
         if keep_lut:
             shutil.copy(summary["lut"], keep_lut)
             summary["lut"] = str(keep_lut)

@@ -71,9 +71,16 @@ function busy(on, text = "") {
   S.busy += on ? 1 : -1;
   $("status").hidden = S.busy <= 0;
   if (text) $("statusText").textContent = text;
-  for (const id of ["send", "renderBtn", "exportGo"]) $(id).disabled = S.busy > 0;
+  for (const id of ["renderBtn", "exportGo"]) $(id).disabled = S.busy > 0;
+  const aiRunning = !!S.job?.ai;
+  $("send").disabled = S.busy > 0 && !aiRunning;           // while the AI works, Generate becomes Stop
+  $("send").textContent = aiRunning ? "Stop" : "Generate";
+  $("send").classList.toggle("stopping", aiRunning);
 }
-async function waitJob(jid, label) {
+async function waitJob(jid, label, { ai = false, stoppable = true } = {}) {
+  const prev = S.job;
+  S.job = { id: jid, ai };
+  $("stopBtn").hidden = !stoppable; $("stopBtn").disabled = false;
   busy(true, label);
   try {
     for (;;) {
@@ -81,10 +88,18 @@ async function waitJob(jid, label) {
       if (j.message) $("statusText").textContent = j.message;
       if (j.status === "done") return j.result;
       if (j.status === "error") throw new Error(j.error);
-      await new Promise((r) => setTimeout(r, 700));
+      if (j.status === "cancelled") { const e = new Error("Stopped"); e.cancelled = true; throw e; }
+      await new Promise((r) => setTimeout(r, S.job?.stopping ? 250 : 700));
     }
-  } finally { busy(false); }
+  } finally { S.job = prev; $("stopBtn").hidden = true; busy(false); }
 }
+async function stopJob() {
+  if (!S.job || S.job.stopping) return;
+  S.job.stopping = true;
+  $("stopBtn").disabled = true; $("statusText").textContent = "Stopping…";
+  try { await json(`/api/jobs/${S.job.id}/cancel`, {}); } catch (e) { toast(e.message, true); }
+}
+const stopped = (e) => e?.cancelled && (toast("Stopped. Nothing was changed."), true);
 
 // ------------------------------------------------------------ time model
 // Source seconds -> proxy seconds (the proxy is the rendered cut at 1x, uncropped, ungraded).
@@ -189,7 +204,7 @@ async function upload(file) {
   try { res = await uploadChunked(file); } catch (e) { busy(false); return toast(e.message, true); }
   busy(false);
   await loadProjects();
-  try { await waitJob(res.job, "Analyzing footage"); await openProject(res.id); openTool("ai"); $("prompt").focus(); toast("Ready. Describe your edit, or edit on the timeline."); }
+  try { await waitJob(res.job, "Analyzing footage", { stoppable: false }); await openProject(res.id); openTool("ai"); $("prompt").focus(); toast("Ready. Describe your edit, or edit on the timeline."); }
   catch (e) { toast(e.message, true); }
 }
 
@@ -318,7 +333,7 @@ async function renderChanges() {
     await openProject(S.project.id, res.versions[0]);
     toast(`Saved as v${res.versions[0]}`);
     return res.versions[0];
-  } catch (e) { toast(e.message, true); }
+  } catch (e) { if (!stopped(e)) toast(e.message, true); }
 }
 
 // ------------------------------------------------------------ AI edit
@@ -342,7 +357,7 @@ async function sendEdit() {
   const body = { prompt, planner: $("planner").value || null, variants: +$("variants").value, parent: $("revise").checked ? S.selected : null };
   try {
     const { job } = await json(`/api/projects/${S.project.id}/edit`, body);
-    const res = await waitJob(job, "Planning the edit");
+    const res = await waitJob(job, "Planning the edit", { ai: true });
     S.saved = snapshot();
     await openProject(S.project.id, res.versions[0]);
     const same = res.versions.filter((n) => S.versions.find((v) => v.n === n)?.warnings?.some((w) => w.startsWith("unchanged")));
@@ -352,7 +367,7 @@ async function sendEdit() {
       const note = S.versions.find((v) => v.n === res.versions[0])?.warnings?.find((w) => w.startsWith("note: "));
       toast(`Created ${res.versions.map((n) => "v" + n).join(", ")}${note ? ". " + note.slice(6, 7).toUpperCase() + note.slice(7) : ""}`, false);
     }
-  } catch (e) { plannerError(e.message); }
+  } catch (e) { if (!stopped(e)) plannerError(e.message); }
 }
 
 function applyQuick(q) {
@@ -962,7 +977,7 @@ async function doExport() {
     await openProject(S.project.id, n);
     openExport();
     toast("Export ready.");
-  } catch (e) { toast(e.message, true); } finally { $("exportGo").disabled = S.busy > 0; }
+  } catch (e) { if (!stopped(e)) toast(e.message, true); } finally { $("exportGo").disabled = S.busy > 0; }
 }
 
 async function feedback(verdict) {
@@ -1011,7 +1026,8 @@ async function init() {
   $("projBtn").onclick = (e) => { e.stopPropagation(); $("projMenu").hidden = !$("projMenu").hidden; };
   document.addEventListener("click", (e) => { if (!e.target.closest(".proj")) $("projMenu").hidden = true; });
   $("verSel").onchange = (e) => { if (confirmDiscard()) loadVersion(+e.target.value); else e.target.value = S.selected; };
-  $("send").onclick = sendEdit;
+  $("send").onclick = () => (S.job?.ai ? stopJob() : sendEdit());
+  $("stopBtn").onclick = stopJob;
   $("prompt").onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) sendEdit(); };
   $("renderBtn").onclick = renderChanges;
   $("discard").onclick = () => { if (confirm("Discard unsaved changes?")) loadVersion(S.selected); };
