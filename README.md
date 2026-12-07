@@ -34,6 +34,9 @@ Then open http://localhost:8000. It's laid out like a standard video editor: too
 the middle, a multi-track timeline at the bottom (video with thumbnails, text, color, audio waveform) and
 **Export** at the top right.
 
+- **Instant edits**: simple requests ("make the text red", "vertical", "black and white", "2x speed", "mute",
+  `title "Day 1" at the end`) are applied to the timeline at once, with no AI call and no render
+  (`cutsmith/quick.py`). Anything it doesn't fully understand goes to the AI planner.
 - **AI edit**: describe the edit and pick a planner; each result becomes a version. "Change the current version"
   has the planner revise it instead of starting over.
 - **By hand**: split (`S`), delete (`Del`), trim clip edges, add and drag text (`T`), pick looks and grade sliders,

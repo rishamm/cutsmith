@@ -145,6 +145,8 @@ def _fake_gemini(behaviour):
             seen.append((self.path, req))
             if behaviour == "limit":
                 return self._send(429, {"error": {"message": "Resource has been exhausted"}})
+            if behaviour == "nothinking" and "thinkingConfig" in req["generationConfig"]:
+                return self._send(400, {"error": {"message": "thinking_level is not supported for this model"}})
             if behaviour == "schema400" and "responseJsonSchema" in req["generationConfig"]:
                 return self._send(400, {"error": {"message": "Invalid JSON schema"}})
             plan = {"plans": [{"title": "Snowy vertical", "rationale": "cold", "reframe": {"aspect": "9:16"},
@@ -268,4 +270,36 @@ def test_ollama_streams_with_progress_and_no_thinking():
     assert msgs and p.last_usage["output_tokens"] == 40
     old = OllamaPlanner("old", host)                            # retried without the think flag
     assert old.plan("x", {"duration": 5.0})[0].title == "Winter" and "think" not in seen[-1]
+    srv.shutdown()
+
+
+def test_gemini_fast_settings_and_revision(monkeypatch):
+    """Reasoning turned down, model list fetched once, and revisions send a short brief."""
+    from cutsmith.plan import EditPlan, TextOverlay
+    from cutsmith.plugins import load_planner
+    srv, seen = _fake_gemini("ok")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("CUTSMITH_GEMINI_URL", f"http://127.0.0.1:{srv.server_port}/v1beta")
+    p = load_planner("gemini")
+    analysis = {"duration": 10.0, "width": 1920, "height": 1080, "silences": [[1, 2]] * 200, "scenes": list(range(300))}
+    p.plan("make it cinematic", analysis, 1, {})
+    assert seen[-1][1]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
+    full = len(seen[-1][1]["contents"][0]["parts"][0]["text"])
+    cur = EditPlan(title="a", rationale="", text_overlays=[TextOverlay(text="WINTER", start=0, end=2)])
+    load_planner("gemini").plan("make the text red", analysis, 1, {}, current=cur)   # second load: no model list
+    brief = seen[-1][1]["contents"][0]["parts"][0]["text"]
+    assert "CURRENT PLAN" in brief and "WINTER" in brief and len(brief) < full / 2
+    assert seen[-1][1]["generationConfig"]["temperature"] == 0.2
+    srv.shutdown()
+
+
+def test_gemini_retries_without_thinking_when_unsupported(monkeypatch):
+    from cutsmith.plugins import load_planner
+    srv, seen = _fake_gemini("nothinking")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("CUTSMITH_GEMINI_URL", f"http://127.0.0.1:{srv.server_port}/v1beta")
+    plans = load_planner("gemini").plan("vertical", {"duration": 10.0}, 1, {})
+    assert plans[0].reframe.aspect == "9:16"
+    assert len(seen) == 2 and "thinkingConfig" not in seen[1][1]["generationConfig"]
+    assert "responseJsonSchema" in seen[1][1]["generationConfig"]
     srv.shutdown()
