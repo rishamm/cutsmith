@@ -61,6 +61,8 @@ def validate_plan(plan: EditPlan, analysis: dict) -> tuple[EditPlan, list[str]]:
             warns.append(f"keep_segments[{i}] too short, dropped")
             continue
         s.start, s.end = start, end
+        _clamp(s, "speed", 0.2, 5.0, f"keep_segments[{i}]", warns)
+        _clamp(s, "transition_sec", 0.1, 2.0, f"keep_segments[{i}]", warns)
         segs.append(s)
     if plan.keep_segments and not segs:
         raise PlanRejected("No usable keep_segments: every segment was outside the video")
@@ -128,6 +130,13 @@ def validate_plan(plan: EditPlan, analysis: dict) -> tuple[EditPlan, list[str]]:
     plan.images = imgs
     _clamp(plan.effects, "zoom", 1.0, 3.0, "effects", warns)
     _clamp(plan.effects, "sharpen", 0.0, 1.0, "effects", warns)
+    kfs = sorted(plan.effects.keyframes, key=lambda k: k.time)[:60]
+    for i, k in enumerate(kfs):
+        k.time = max(0.0, k.time)
+        _clamp(k, "zoom", 1.0, 4.0, f"keyframes[{i}]", warns)
+        _clamp(k, "x", 0.0, 1.0, f"keyframes[{i}]", warns)
+        _clamp(k, "y", 0.0, 1.0, f"keyframes[{i}]", warns)
+    plan.effects.keyframes = kfs
     if plan.music.file and ("/" in plan.music.file or "\\" in plan.music.file or plan.music.file.startswith(".")):
         warns.append("music file name not usable, music removed")
         plan.music.file = None

@@ -49,11 +49,11 @@ const defaultPlan = () => ({ title: "Manual edit", rationale: "Edited by hand in
   reframe: { aspect: "original", mode: "crop", focus_x: 0.5, focus_y: 0.5 }, look: defaultLook(), color_script: [], text_overlays: [],
   transitions: { fade_in: 0, fade_out: 0 }, audio: { normalize: false, target_lufs: -14, mute: false, volume: 1, denoise: false, enhance_voice: false },
   max_duration: null, captions: { enabled: false, position: "bottom", size: 0.055, color: "#ffffff", outline: true, box: false, max_words: 5, uppercase: false },
-  images: [], effects: { zoom: 1, flip: false, sharpen: 0, stabilize: false }, music: { file: null, volume: 0.25, duck: true, fade_out: 2 } });
+  images: [], effects: { zoom: 1, flip: false, sharpen: 0, stabilize: false, keyframes: [] }, music: { file: null, volume: 0.25, duck: true, fade_out: 2 } });
 const normalize = (p) => { const d = defaultPlan(); return { ...d, ...p, look: { ...d.look, ...p.look },
   transitions: { ...d.transitions, ...p.transitions }, audio: { ...d.audio, ...p.audio },
   silence_removal: { ...d.silence_removal, ...p.silence_removal }, captions: { ...d.captions, ...p.captions },
-  effects: { ...d.effects, ...p.effects }, music: { ...d.music, ...p.music }, images: p.images || [],
+  effects: { ...d.effects, ...p.effects, keyframes: p.effects?.keyframes || [] }, music: { ...d.music, ...p.music }, images: p.images || [],
   reframe: { ...d.reframe, ...p.reframe, mode: p.reframe?.mode || "crop" },
   text_overlays: (p.text_overlays || []).map((t) => ({ color: "#ffffff", font: "sans", outline: false, animation: "none", ...t })) }; };
 
@@ -114,41 +114,94 @@ function srcToProxy(t) {
   return 0;
 }
 const speed = () => S.draft?.speed || 1;
-const clipDur = (c) => (c.e - c.s) / speed();
-const total = () => S.clips.reduce((a, c) => a + clipDur(c), 0);
-const clipStarts = () => { let acc = 0; return S.clips.map((c) => { const t = acc; acc += clipDur(c); return t; }); };
-function draftToSrc(T) {
+// Clip timing: per-clip speed, speed ramps and overlapping transitions. Same math as render.py Timeline,
+// so the live preview lines up with the render.
+const RAMP_STEPS = 4;
+const TRANSITIONS = { cut: "Cut", crossfade: "Crossfade", fade_black: "Fade through black", fade_white: "Fade through white",
+  dissolve: "Dissolve", wipe_left: "Wipe left", wipe_right: "Wipe right", slide_left: "Slide left", slide_right: "Slide right",
+  slide_up: "Slide up", zoom_in: "Zoom", circle: "Circle", blur: "Blur", pixelize: "Pixelate" };
+const newClip = (s, e, o = {}) => ({ s, e, speed: 1, ramp: "none", transition: "cut", transition_sec: 0.5, ...o });
+function clipPieces(c) {
+  const base = speed(), target = base * clamp(c.speed ?? 1, 0.2, 5), ramp = c.ramp || "none";
+  if (ramp === "none" || Math.abs(target - base) < 1e-3) return [[c.s, c.e, target]];
+  const rl = Math.min(1, 0.3 * (c.e - c.s)) / RAMP_STEPS;
+  const steps = [...Array(RAMP_STEPS)].map((_, j) => base + (target - base) * (j + 1) / (RAMP_STEPS + 1));
+  const head = ramp === "in" || ramp === "both" ? steps.map((sp, j) => [c.s + j * rl, c.s + (j + 1) * rl, sp]) : [];
+  const tail = ramp === "out" || ramp === "both" ? steps.map((sp, j) => [c.e - (j + 1) * rl, c.e - j * rl, sp]).reverse() : [];
+  const a = head.length ? head[head.length - 1][1] : c.s, b = tail.length ? tail[0][0] : c.e;
+  return [...head, ...(b - a > 1e-3 ? [[a, b, target]] : []), ...tail];
+}
+function layout() {
+  const key = speed() + JSON.stringify(S.clips);
+  if (layout.key === key) return layout.v;
+  const pieces = S.clips.map(clipPieces), durs = pieces.map((p) => p.reduce((a, [s, e, sp]) => a + (e - s) / sp, 0));
+  const ov = [], starts = [];
+  let t = 0;
+  S.clips.forEach((c, k) => {
+    let o = 0;
+    if (k && c.transition && c.transition !== "cut") {
+      o = Math.min(c.transition_sec ?? 0.5, 0.45 * durs[k - 1], 0.45 * durs[k]);
+      o = o >= 0.04 ? Math.round(o * 1000) / 1000 : 0;
+    }
+    t = t + (k ? durs[k - 1] : 0) - o; ov.push(o); starts.push(t);
+  });
+  const total = S.clips.length ? starts[starts.length - 1] + durs[durs.length - 1] : 0;
+  layout.key = key; layout.v = { pieces, durs, ov, starts, total };
+  return layout.v;
+}
+const total = () => layout().total;
+const clipStarts = () => layout().starts;
+const clipDurK = (k) => layout().durs[k];
+// the part of the output where clip k is on screen (switches at the middle of each transition)
+function win(k) {
+  const L = layout(), n = S.clips.length;
+  return [L.starts[k] + L.ov[k] / 2, k + 1 < n ? L.starts[k + 1] + L.ov[k + 1] / 2 : L.total];
+}
+function localToSrc(k, u) {         // output seconds from the start of clip k -> source seconds
   let acc = 0;
-  for (let k = 0; k < S.clips.length; k++) {
-    const c = S.clips[k], d = clipDur(c);
-    if (T < acc + d || k === S.clips.length - 1) return { k, src: clamp(c.s + (T - acc) * speed(), c.s, c.e) };
-    acc += d;
+  for (const [s, e, sp] of layout().pieces[k]) { const d = (e - s) / sp; if (u <= acc + d) return s + Math.max(0, u - acc) * sp; acc += d; }
+  return S.clips[k].e;
+}
+function srcToLocal(k, t) {
+  let acc = 0;
+  for (const [s, e, sp] of layout().pieces[k]) { if (t <= e) return acc + Math.max(t - s, 0) / sp; acc += (e - s) / sp; }
+  return acc;
+}
+function speedAt(k, t) {
+  for (const [, e, sp] of layout().pieces[k] || []) if (t <= e + 1e-3) return sp;
+  return speed();
+}
+function draftToSrc(T) {
+  const n = S.clips.length, L = layout();
+  for (let k = 0; k < n; k++) {
+    if (T < win(k)[1] || k === n - 1) return { k, src: clamp(localToSrc(k, T - L.starts[k]), S.clips[k].s, S.clips[k].e) };
   }
   return { k: 0, src: 0 };
 }
 function srcToDraft(t) {
-  let acc = 0;
-  for (const c of S.clips) {
-    if (t < c.s) return acc;
-    if (t <= c.e) return acc + (t - c.s) / speed();
-    acc += clipDur(c);
-  }
-  return acc;
+  const L = layout();
+  const k = S.clips.findIndex((c) => t >= c.s && t <= c.e);
+  if (k >= 0) return L.starts[k] + srcToLocal(k, t);
+  let best = -1;
+  S.clips.forEach((c, i) => { if (c.s > t && (best < 0 || c.s < S.clips[best].s)) best = i; });
+  return best >= 0 ? L.starts[best] : L.total;
 }
-// Where the proxy is relative to the draft: inside clip k, or before clip k (needs a jump), or past the end.
+// Where the proxy is relative to the clip being played: inside it, before it (jump), or past it (next clip).
 function locateProxy(p) {
-  let acc = 0;
-  for (let k = 0; k < S.clips.length; k++) {
-    const c = S.clips[k], ps = srcToProxy(c.s), pe = srcToProxy(c.e);
-    if (p < ps - 0.02) return { k, T: acc, jump: ps };
-    if (p < pe - 0.03) return { k, T: acc + Math.max(0, p - ps) / speed() };
-    acc += clipDur(c);
-  }
-  return { k: S.clips.length - 1, T: acc, end: true };
+  const n = S.clips.length, L = layout();
+  if (!n) return { k: 0, T: 0, end: true };
+  const k = clamp(S.playK ?? draftToSrc(S.T).k, 0, n - 1);
+  const [a, b] = win(k), ws = localToSrc(k, a - L.starts[k]), we = localToSrc(k, b - L.starts[k]);
+  const ps = srcToProxy(ws), pe = srcToProxy(we);
+  if (p < ps - 0.05) return { k, T: a, jump: ps };
+  if (p < pe - 0.03) return { k, T: L.starts[k] + srcToLocal(k, clamp(ws + (p - ps), ws, we)), src: ws + (p - ps) };
+  if (k + 1 >= n) return { k, T: L.total, end: true };
+  const [na] = win(k + 1);
+  return { k: k + 1, T: na, jump: srcToProxy(localToSrc(k + 1, na - L.starts[k + 1])) };
 }
 function seek(T) {
   S.T = clamp(T, 0, S.mode === "edit" ? total() : (video.duration || total()));
-  if (S.mode === "edit") video.currentTime = srcToProxy(draftToSrc(S.T).src);
+  if (S.mode === "edit") { const d = draftToSrc(S.T); S.playK = d.k; video.currentTime = srcToProxy(d.src); }
   else video.currentTime = S.T;
   showTime();
 }
@@ -180,7 +233,7 @@ function showEmpty() {
   S.clips = []; S.draft = null; renderTimeline();
 }
 
-async function uploadChunked(file) {
+async function uploadChunked(file, project = null) {
   // Big files go up in pieces so tunnels/proxies with request-size limits don't reject them.
   const init = await json("/api/uploads", { filename: file.name, size: file.size });
   const mb = (n) => (n / 1048576).toFixed(0);
@@ -200,7 +253,7 @@ async function uploadChunked(file) {
     $("statusText").textContent = `Uploading ${file.name}: ${Math.round((done / file.size) * 100)}% (${mb(done)} of ${mb(file.size)} MB)`;
   }
   $("statusText").textContent = "Finishing upload";
-  return json(`/api/uploads/${init.upload_id}/complete`, {});
+  return json(`/api/uploads/${init.upload_id}/complete${project ? `?project=${encodeURIComponent(project)}` : ""}`, {});
 }
 async function upload(file) {
   if (!file || !confirmDiscard()) return;
@@ -212,6 +265,33 @@ async function upload(file) {
   await loadProjects();
   try { await waitJob(res.job, "Analyzing footage", { stoppable: false }); await openProject(res.id); openTool("ai"); $("prompt").focus(); toast("Ready. Describe your edit, or edit on the timeline."); }
   catch (e) { toast(e.message, true); }
+}
+
+async function addClips(files) {
+  if (!S.project || !files.length) return;
+  for (const file of files) {
+    busy(true, `Uploading ${file.name}`);
+    let res;
+    try { res = await uploadChunked(file, S.project.id); } catch (e) { busy(false); return toast(e.message, true); }
+    busy(false);
+    let out;
+    try { out = await waitJob(res.job, `Adding ${file.name}`); } catch (e) { if (!stopped(e)) toast(e.message, true); return; }
+    const p = await json(`/api/projects/${S.project.id}`);
+    Object.assign(S.project, { analysis: p.analysis, clips: p.clips, strips: p.strips, source: p.source });
+    renderChips(p.analysis);
+    // the joined footage plays in the live view, so the new clip can be edited right away
+    const c = out.clip;
+    edit(() => {
+      if (!S.clips.length || !S.cutsChanged && !S.selected) S.clips = (p.clips || []).slice(0, -1).map((x) => newClip(x.start, x.end));
+      S.clips.push(newClip(c.start, c.end));
+      S.bounds = (p.clips || []).map((x) => [x.start, x.end]);
+      S.cutsChanged = true;
+    });
+    S.pmap = [[0, p.analysis.duration, 0]];
+    S.proxySrc = `/api/projects/${S.project.id}/source?v=${p.clips.length}`;
+    setMode("edit", true); zoomFit();
+    toast(`${c.name} added at the end${c.note ? ` (${c.note})` : ""}.`);
+  }
 }
 
 async function openProject(id, selectN = null) {
@@ -265,14 +345,16 @@ function renderVersions() {
 async function loadVersion(n) {
   const a = S.project.analysis, dur = a.duration;
   const source = `/api/projects/${S.project.id}/source`;
-  let plan = defaultPlan(), ranges = [[0, dur]], src = source, pmap = [[0, dur, 0]];
+  const clips = S.project.clips?.length > 1 ? S.project.clips : null;
+  let plan = defaultPlan(), ranges = clips ? clips.map((c) => [c.start, c.end]) : [[0, dur]], src = source, pmap = [[0, dur, 0]];
+  let attrs = [];
   S.selected = n;
   if (n) {
     const v = S.versions.find((x) => x.n === n);
     plan = await json(`${vbase(n)}/plan.json`);
     const tl = v.preview?.timeline;
-    if (tl) ranges = tl.ranges;
-    else if (plan.keep_segments?.length) ranges = plan.keep_segments.map((s) => [s.start, s.end]);
+    if (tl) { ranges = tl.ranges; attrs = tl.clips || []; }
+    else if (plan.keep_segments?.length) { ranges = plan.keep_segments.map((s) => [s.start, s.end]); attrs = plan.keep_segments; }
     if (tl && v.files["proxy.mp4"]) {
       src = `${vbase(n)}/proxy.mp4`; let acc = 0;
       pmap = ranges.map(([s, e]) => { const m = [s, e, acc]; acc += e - s; return m; });
@@ -280,7 +362,9 @@ async function loadVersion(n) {
     $("planJson").value = JSON.stringify(plan, null, 2);
   }
   S.base = normalize(plan); S.draft = clone(S.base); S.bounds = ranges; S.pmap = pmap; S.proxySrc = src;
-  S.clips = ranges.map(([s, e]) => ({ s, e })); S.cutsChanged = false;
+  S.clips = ranges.map(([s, e], k) => { const a = attrs[k] || {};
+    return newClip(s, e, { speed: a.speed ?? 1, ramp: a.ramp || "none", transition: a.transition || "cut", transition_sec: a.transition_sec ?? 0.5 }); });
+  S.cutsChanged = !!(clips && !n);   // a fresh multi-clip project: the clips are the cut
   S.undo = []; S.redo = []; S.sel = null; S.textSel = null; S.saved = snapshot(); S.T = 0;
   renderVersions();
   setMode("edit", true);
@@ -315,16 +399,19 @@ function refresh() {
   const dirty = isDirty();
   $("draftBar").hidden = !dirty;
   $("undo").disabled = !S.undo.length; $("redo").disabled = !S.redo.length;
-  video.playbackRate = S.mode === "edit" ? speed() : 1;
+  const at = draftToSrc(S.T);
+  video.playbackRate = S.mode === "edit" && S.clips.length ? clamp(speedAt(at.k, at.src), 0.0625, 16) : 1;
   video.muted = S.mode === "edit" && S.draft.audio.mute;
   $("viewLabel").textContent = S.mode === "edit" ? (gl ? "Live preview of your edit" : "Live preview (grade needs WebGL2)")
     : `Rendered preview of v${S.selected}${dirty ? " (without unsaved changes)" : ""}`;
 }
 
+const clipSegments = () => S.clips.map((c, k) => ({ start: +c.s.toFixed(3), end: +c.e.toFixed(3), speed: c.speed ?? 1,
+  ramp: c.ramp || "none", transition: k ? c.transition || "cut" : "cut", transition_sec: c.transition_sec ?? 0.5 }));
 function buildPlan() {
   const p = clone(S.draft), T = total();
   if (S.cutsChanged) {
-    p.keep_segments = S.clips.map((c) => ({ start: +c.s.toFixed(3), end: +c.e.toFixed(3) }));
+    p.keep_segments = clipSegments();
     p.silence_removal.enabled = false; p.max_duration = null;
   }
   p.text_overlays = p.text_overlays.filter((t) => t.start < T - 0.1).map((t) => ({ ...t, end: Math.min(t.end, T) }));
@@ -351,12 +438,13 @@ async function sendEdit() {
   // Simple requests ("make the text red", "vertical", "2x speed") are applied instantly to the timeline, no AI.
   if (S.draft && ($("revise").checked || !S.versions.length)) {
     try {
-      const q = await json("/api/quick", { prompt, plan: S.draft, duration: total() });
+      const q = await json("/api/quick", { prompt, plan: { ...S.draft, keep_segments: clipSegments() }, duration: total() });
       if (q.ok) {
         applyQuick(q);
         if (S.draft.captions.enabled && !transcriptWords().length) generateCaptions();
         return;
       }
+      if (q.needs === "clips") { openTool("media"); return toast("Transitions go between clips: split the video (S) or add another clip first.", true); }
       if (q.needs === "music" && !S.assets.some((a) => a.kind === "audio")) {
         openTool("audio"); $("musicDrop").scrollIntoView({ block: "center" });
         return toast("Upload a music track here first, then ask again (or pick it in Track).", true);
@@ -389,8 +477,13 @@ function applyQuick(q) {
   const pausesChanged = q.plan.silence_removal.enabled !== S.draft.silence_removal.enabled || q.plan.max_duration !== S.draft.max_duration;
   edit(() => {
     const { title, rationale, keep_segments } = S.draft;
+    const segs = q.plan.keep_segments || [];
+    if (segs.length === S.clips.length && JSON.stringify(segs) !== JSON.stringify(clipSegments())) {
+      segs.forEach((g, k) => Object.assign(S.clips[k], { speed: g.speed, ramp: g.ramp, transition: g.transition, transition_sec: g.transition_sec }));
+      S.cutsChanged = true;
+    }
     S.draft = { ...q.plan, title, rationale, keep_segments };
-    if (pausesChanged) { S.clips = S.bounds.map(([s, e]) => ({ s, e })); S.cutsChanged = false; }
+    if (pausesChanged) { S.clips = S.bounds.map(([s, e]) => newClip(s, e)); S.cutsChanged = false; }
     if (S.textSel != null && S.textSel >= S.draft.text_overlays.length) S.textSel = S.draft.text_overlays.length ? 0 : null;
   });
   toast(`Done: ${q.changes.join(", ")}. ${pausesChanged ? "Render to see the new cut." : "Click Render changes to save it."}`);
@@ -482,26 +575,30 @@ function renderTimeline() {
   $("ruler").innerHTML = ticks;
   if (!S.draft) { for (const id of ["trVideo", "trText", "trColor", "trAudio"]) $(id).innerHTML = ""; return; }
 
-  const starts = clipStarts(), a = S.project.analysis, st = S.project.strips, sp = speed();
-  const film = st?.filmstrip ? `/api/projects/${S.project.id}/strip/filmstrip.jpg` : null;
-  const wave = st?.waveform ? `/api/projects/${S.project.id}/strip/waveform.png` : null;
-  // video clips with filmstrip thumbnails
+  const starts = clipStarts(), a = S.project.analysis, st = S.project.strips, L = layout();
+  const bust = `?v=${a.duration}`;
+  const film = st?.filmstrip ? `/api/projects/${S.project.id}/strip/filmstrip.jpg${bust}` : null;
+  const wave = st?.waveform ? `/api/projects/${S.project.id}/strip/waveform.png${bust}` : null;
+  // video clips with filmstrip thumbnails, transition badges and camera keyframes
   $("trVideo").innerHTML = S.clips.map((c, k) => {
-    const x = starts[k] * pps, w = clipDur(c) * pps;
+    const x = starts[k] * pps, w = L.durs[k] * pps, sp = c.speed ?? 1;
     let thumbs = "";
     if (film) {
       const th = 50, tw = (st.w * th) / st.h, n = Math.min(200, Math.ceil(w / tw));
       for (let i = 0; i < n; i++) {
-        const t = c.s + ((i + 0.5) * tw / pps) * sp;
+        const t = localToSrc(k, (i + 0.5) * tw / pps);
         const idx = clamp(Math.floor((t / a.duration) * st.frames), 0, st.frames - 1);
         thumbs += `<div style="width:${tw}px;background-image:url(${film});background-size:${st.frames * tw}px ${th}px;background-position:${-idx * tw}px 0"></div>`;
       }
     }
     const sel = S.sel?.kind === "clip" && S.sel.i === k;
     return `<div class="clip ${sel ? "sel" : ""}" data-k="${k}" style="left:${x}px;width:${Math.max(4, w - 2)}px">
-      <div class="thumbs">${thumbs}</div><span class="lbl">${fmt(clipDur(c))}${sp !== 1 ? ` · ${sp}×` : ""}</span>
+      <div class="thumbs">${thumbs}</div><span class="lbl">${fmt(L.durs[k])}${sp !== 1 ? ` · ${+sp.toFixed(2)}×` : ""}</span>
+      ${c.ramp && c.ramp !== "none" && sp !== 1 ? `<span class="ramp" title="Speed ramp">ramp</span>` : ""}
       <div class="handle l" data-h="l"></div><div class="handle r" data-h="r"></div></div>`;
-  }).join("");
+  }).join("") + S.clips.map((c, k) => k ? `<div class="trbadge ${c.transition === "cut" || !L.ov[k] ? "cut" : ""}" data-tr="${k}"
+      style="left:${(starts[k] + L.ov[k] / 2) * pps}px" title="${esc(TRANSITIONS[c.transition] || "Cut")}: click to change">${c.transition === "cut" || !L.ov[k] ? "+" : "⧉"}</div>` : "").join("")
+    + (S.draft.effects.keyframes || []).map((kf) => `<div class="kfmark" style="left:${kf.time * pps}px" title="Camera keyframe"></div>`).join("");
   // text
   $("trText").innerHTML = S.draft.text_overlays.map((t, i) => `<div class="tclip ${S.textSel === i ? "sel" : ""}" data-t="${i}"
       style="left:${t.start * pps}px;width:${Math.max(6, (t.end - t.start) * pps)}px"><div class="handle l" data-h="l"></div>${esc(t.text)}<div class="handle r" data-h="r"></div></div>`).join("");
@@ -512,7 +609,7 @@ function renderTimeline() {
   $("trColor").innerHTML = blocks.map((b) => `<div class="cblock" style="left:${b.x * pps}px;width:${Math.max(4, b.w * pps - 2)}px;background:${swatch(b.look)}">${esc(b.label)}</div>`).join("");
   // audio waveform, cut the same way as the video
   $("trAudio").innerHTML = S.clips.map((c, k) => {
-    const x = starts[k] * pps, w = clipDur(c) * pps;
+    const x = starts[k] * pps, w = L.durs[k] * pps, sp = speed() * (c.speed ?? 1);
     if (!a.has_audio || !wave) return `<div class="aclip none" style="left:${x}px;width:${Math.max(4, w - 2)}px"></div>`;
     const full = (a.duration * pps) / sp;
     return `<div class="aclip ${S.draft.audio.mute ? "muted" : ""}" style="left:${x}px;width:${Math.max(4, w - 2)}px;background-image:url(${wave});background-size:${full}px 100%;background-position:${(-c.s * pps) / sp}px 0"></div>`;
@@ -541,7 +638,11 @@ function setZoom(v) { // slider 0..100 maps fit .. 200 px/s (log scale)
 }
 
 function timeAt(e) { return clamp((e.clientX - $("tlInner").getBoundingClientRect().left) / S.pps, 0, total()); }
-function selectClip(k) { S.sel = k == null ? null : { kind: "clip", i: k }; S.textSel = null; renderTimeline(); }
+function selectClip(k) {
+  S.sel = k == null ? null : { kind: "clip", i: k }; S.textSel = null;
+  if (k != null && ["ai", "media", "versions"].includes(S.tool)) openTool("speed");
+  refresh();
+}
 function selectText(i) {
   S.textSel = i; S.sel = i == null ? null : { kind: "text", i };
   if (i != null && S.tool !== "text") openTool("text");
@@ -553,6 +654,8 @@ function onTimelineDown(e) {
   const clipEl = e.target.closest(".clip"), textEl = e.target.closest(".tclip"), handle = e.target.dataset.h;
   const x0 = e.clientX;
   if (e.target.closest(".cblock")) { openTool("color"); seek(timeAt(e)); return; }
+  const badge = e.target.closest(".trbadge");
+  if (badge) { selectClip(+badge.dataset.tr); openTool("speed"); $("cl_trans").focus(); return; }
   if (textEl) {
     const i = +textEl.dataset.t, o = clone(S.draft.text_overlays[i]);
     selectText(i);
@@ -574,9 +677,9 @@ function onTimelineDown(e) {
     const k = +clipEl.dataset.k;
     if (handle) {
       selectClip(k);
-      const c = S.clips[k], o = { ...c }, sp = speed();
+      const c = S.clips[k], o = { ...c }, sp = speed() * (c.speed ?? 1);
       const r = S.bounds.find(([s, en]) => c.s >= s - 1e-3 && c.e <= en + 1e-3) || [0, S.project.analysis.duration];
-      const minS = Math.max(r[0], S.clips[k - 1]?.e ?? -1), maxE = Math.min(r[1], S.clips[k + 1]?.s ?? Infinity);
+      const minS = r[0], maxE = r[1];
       let pushed = false;
       drag(e, (ev) => {
         const ds = ((ev.clientX - x0) / S.pps) * sp;
@@ -607,11 +710,13 @@ function drag(e, move, up) {
 function split() {
   if (!S.draft) return;
   const starts = clipStarts();
-  const k = S.clips.findIndex((c, i) => S.T > starts[i] + 0.1 && S.T < starts[i] + clipDur(c) - 0.1);
+  const k = S.clips.findIndex((c, i) => S.T > win(i)[0] + 0.1 && S.T < win(i)[1] - 0.1);
   if (k < 0) return toast("Move the playhead inside a clip to split it.");
   edit(() => {
-    const c = S.clips[k], at = +(c.s + (S.T - starts[k]) * speed()).toFixed(3);
-    S.clips.splice(k, 1, { s: c.s, e: at }, { s: at, e: c.e });
+    const c = S.clips[k], at = +localToSrc(k, S.T - starts[k]).toFixed(3);
+    const r = c.ramp || "none";
+    S.clips.splice(k, 1, { ...c, e: at, ramp: r === "both" ? "in" : r === "out" ? "none" : r },
+      { ...c, s: at, ramp: r === "both" ? "out" : r === "in" ? "none" : r, transition: "cut" });
     S.cutsChanged = true; S.sel = { kind: "clip", i: k + 1 };
   });
 }
@@ -622,7 +727,7 @@ function deleteSelected() {
     return;
   }
   if (S.clips.length < 2) return toast("This is the only clip left; trim it instead.");
-  const k = S.sel.i, a = clipStarts()[k], d = clipDur(S.clips[k]), b = a + d;
+  const k = S.sel.i, [a, b] = win(k), d = b - a;
   edit(() => {
     S.clips.splice(k, 1);
     // keep texts on the same moments: shift what came after the removed clip
@@ -677,7 +782,7 @@ function buildPanels() {
   $("a_norm").onchange = (e) => edit(() => (S.draft.audio.normalize = e.target.checked));
   $("a_lufs").onchange = (e) => edit(() => (S.draft.audio.target_lufs = +e.target.value));
   $("sr_on").onchange = (e) => {
-    edit(() => { S.draft.silence_removal.enabled = e.target.checked; S.clips = S.bounds.map(([s, en]) => ({ s, e: en })); S.cutsChanged = false; });
+    edit(() => { S.draft.silence_removal.enabled = e.target.checked; S.clips = S.bounds.map(([s, en]) => newClip(s, en)); S.cutsChanged = false; });
     toast(e.target.checked ? "Pauses will be cut when you render." : "Pause removal off. Render to see the full takes.");
   };
 
@@ -726,6 +831,50 @@ function buildPanels() {
   seg("tx_font", () => [S.draft.text_overlays[S.textSel], "font"]);
   chk("tx_outline", () => [S.draft.text_overlays[S.textSel] || {}, "outline"]);
   $("tx_anim").onchange = (e) => edit(() => { const t = S.draft.text_overlays[S.textSel]; if (t) t.animation = e.target.value; });
+
+  // selected clip: speed, ramp, transition, order
+  const selClip = () => (S.sel?.kind === "clip" ? S.clips[S.sel.i] : null);
+  const clipEdit = (fn, key = "") => { const c = selClip(); if (!c) return; edit(() => { fn(c); S.cutsChanged = true; }, key); };
+  $("clipSpeedPresets").innerHTML = [0.25, 0.5, 1, 1.5, 2, 4].map((v) => `<button data-sp="${v}">${v}×</button>`).join("");
+  $("clipSpeedPresets").querySelectorAll("button").forEach((b) => (b.onclick = () => clipEdit((c) => (c.speed = +b.dataset.sp))));
+  $("cl_speed").oninput = (e) => clipEdit((c) => (c.speed = +Math.pow(2, +e.target.value).toFixed(2)), "cls" + S.sel?.i);
+  $("cl_ramp").querySelectorAll("button").forEach((b) => (b.onclick = () => clipEdit((c) => {
+    c.ramp = b.dataset.v;
+    if (c.ramp !== "none" && (c.speed ?? 1) === 1) c.speed = 0.5;       // a ramp needs a speed to ramp to
+  })));
+  $("cl_trans").innerHTML = Object.entries(TRANSITIONS).map(([k, l]) => `<option value="${k}">${l}</option>`).join("");
+  $("cl_trans").onchange = (e) => clipEdit((c) => (c.transition = e.target.value));
+  $("cl_tsec").oninput = (e) => clipEdit((c) => (c.transition_sec = +e.target.value), "clt" + S.sel?.i);
+  $("transAll").onclick = () => { const c = selClip(); if (!c) return;
+    edit(() => { S.clips.forEach((x, k) => { if (k) { x.transition = c.transition; x.transition_sec = c.transition_sec; } }); S.cutsChanged = true; });
+    toast(`${TRANSITIONS[c.transition]} between all clips.`); };
+  const moveClip = (dir) => {
+    const k = S.sel?.i, j = k + dir;
+    if (S.sel?.kind !== "clip" || j < 0 || j >= S.clips.length) return;
+    edit(() => { [S.clips[k], S.clips[j]] = [S.clips[j], S.clips[k]]; S.sel = { kind: "clip", i: j }; S.cutsChanged = true; });
+    seek(win(j)[0]);
+  };
+  $("clipLeft").onclick = () => moveClip(-1); $("clipRight").onclick = () => moveClip(1);
+  $("clipDup").onclick = () => { const k = S.sel?.i; if (S.sel?.kind !== "clip") return;
+    edit(() => { S.clips.splice(k + 1, 0, { ...clone(S.clips[k]), transition: "cut" }); S.sel = { kind: "clip", i: k + 1 }; S.cutsChanged = true; }); };
+  // camera motion keyframes
+  const kfs = () => S.draft.effects.keyframes;
+  $("kfAdd").onclick = () => { if (!S.draft) return;
+    edit(() => {
+      const t = +S.T.toFixed(2), at = kfs().find((k) => Math.abs(k.time - t) < 0.05), cur = motionAt(S.T);
+      if (!at) kfs().push({ time: t, zoom: +(kfs().length ? cur.zoom : 1.2).toFixed(2), x: +cur.x.toFixed(2), y: +cur.y.toFixed(2) });
+      kfs().sort((a, b) => a.time - b.time);
+    });
+    if (!kfs().some((k) => k.time !== kfs()[0].time)) toast("Keyframe added. Move the playhead and add another to animate between them.");
+  };
+  const preset = (a, b) => () => { if (!S.draft) return; edit(() => (S.draft.effects.keyframes = [{ time: 0, zoom: a, x: 0.5, y: 0.5 }, { time: +total().toFixed(2), zoom: b, x: 0.5, y: 0.5 }])); };
+  $("kfIn").onclick = preset(1, 1.25); $("kfOut").onclick = preset(1.25, 1);
+  // add clips (Media panel)
+  $("clipInput").onchange = (e) => { const files = [...e.target.files]; e.target.value = ""; addClips(files); };
+  { const d = $("clipDrop");
+    d.ondragover = (e) => { e.preventDefault(); d.classList.add("over"); };
+    d.ondragleave = () => d.classList.remove("over");
+    d.ondrop = (e) => { e.preventDefault(); d.classList.remove("over"); addClips([...e.dataTransfer.files]); }; }
 
   $("addText").onclick = $("tlText").onclick = addText;
   const tx = (f, conv = (v) => v) => (e) => edit(() => { const t = S.draft.text_overlays[S.textSel]; if (t) t[f] = conv(e.target.value); }, "tx." + f + S.textSel);
@@ -827,6 +976,50 @@ function syncPanels() {
     el.querySelector("[data-f=look]").onchange = (e) => edit(() => (S.draft.color_script[i].look.base_look = e.target.value));
     el.querySelector("[data-f=del]").onclick = () => edit(() => { S.draft.color_script.splice(i, 1); if (S.draft.color_script.length === 1) S.draft.color_script = []; });
   });
+  // selected clip
+  const ck = S.sel?.kind === "clip" ? S.sel.i : null, c = ck != null ? S.clips[ck] : null;
+  $("clipNone").hidden = !!c; $("clipEdit").hidden = !c;
+  if (c) {
+    const csp = c.speed ?? 1;
+    $("clipInfo").textContent = `Clip ${ck + 1} of ${S.clips.length} · ${fmt(c.e - c.s)} of footage plays in ${fmt(clipDurK(ck))}`;
+    if ($("cl_speed") !== act) $("cl_speed").value = Math.log2(csp);
+    $("cl_speed_o").textContent = `${+csp.toFixed(2)}×`;
+    document.querySelectorAll("#clipSpeedPresets button").forEach((b) => b.classList.toggle("on", +b.dataset.sp === csp));
+    on("cl_ramp", c.ramp || "none");
+    $("cl_trans").value = ck ? c.transition || "cut" : "cut"; $("cl_trans").disabled = !ck;
+    $("cl_tsec_row").hidden = !ck || c.transition === "cut";
+    if ($("cl_tsec") !== act) $("cl_tsec").value = c.transition_sec ?? 0.5;
+    $("cl_tsec_o").textContent = `${(+(c.transition_sec ?? 0.5)).toFixed(2)}s`;
+    $("transAll").hidden = !ck || S.clips.length < 3;
+    $("clipLeft").disabled = !ck; $("clipRight").disabled = ck >= S.clips.length - 1;
+  }
+  // project clips (Media)
+  const pclips = S.project?.clips || [];
+  $("clipsBox").hidden = !S.project?.analysis;
+  $("clipList").innerHTML = pclips.length > 1 ? pclips.map((pc, i) => `<div class="item clipitem" data-i="${i}"><span>${i + 1}. ${esc(pc.name)}</span>
+    <small>${fmt(pc.end - pc.start)}</small></div>`).join("") : `<p class="hint">One clip. Add more videos to edit them together.</p>`;
+  $("clipList").querySelectorAll(".item").forEach((el) => (el.onclick = () => {
+    const pc = pclips[+el.dataset.i], k = S.clips.findIndex((x) => x.e > pc.start + 0.05 && x.s < pc.end - 0.05);
+    if (k >= 0) { selectClip(k); seek(win(k)[0]); } else toast("That clip isn't in the current cut.");
+  }));
+  // camera keyframes
+  const kf = d.effects.keyframes || [];
+  if (!$("kfList").contains(act)) {
+    $("kfList").innerHTML = kf.map((k, i) => `<div class="kf" data-i="${i}"><button class="small" data-f="go" title="Go to keyframe">${tc(k.time)}</button><span></span>
+      <button class="icon" data-f="del" title="Remove keyframe">${ICON_X}</button>
+      <div class="sl"><span>Zoom</span><input type="range" min="1" max="3" step="0.01" data-f="zoom" value="${k.zoom}"><span>${(+k.zoom).toFixed(2)}×</span></div>
+      <div class="sl"><span>Left–right</span><input type="range" min="0" max="1" step="0.01" data-f="x" value="${k.x}"><span>${Math.round(k.x * 100)}%</span></div>
+      <div class="sl"><span>Up–down</span><input type="range" min="0" max="1" step="0.01" data-f="y" value="${k.y}"><span>${Math.round(k.y * 100)}%</span></div></div>`).join("");
+    $("kfList").querySelectorAll(".kf").forEach((row) => {
+      const i = +row.dataset.i;
+      row.querySelector("[data-f=go]").onclick = () => seek(S.draft.effects.keyframes[i].time);
+      row.querySelector("[data-f=del]").onclick = () => edit(() => S.draft.effects.keyframes.splice(i, 1));
+      row.querySelectorAll("input").forEach((inp) => (inp.oninput = () => {
+        edit(() => (S.draft.effects.keyframes[i][inp.dataset.f] = +inp.value), `kf${i}${inp.dataset.f}`);
+        inp.nextElementSibling.textContent = inp.dataset.f === "zoom" ? `${(+inp.value).toFixed(2)}×` : `${Math.round(inp.value * 100)}%`;
+      }));
+    });
+  }
   // texts
   $("textList").innerHTML = d.text_overlays.map((t, i) => `<div class="item ${S.textSel === i ? "on" : ""}" data-i="${i}">
     <span>${esc(t.text)}</span><small>${tc(t.start)}–${tc(t.end)}</small></div>`).join("") || `<p class="hint">No text yet.</p>`;
@@ -865,11 +1058,6 @@ function captionLines(words, maxWords = 5, maxGap = 0.8) {   // same grouping as
   }
   if (cur.length) lines.push(cur);
   return lines.map((l) => ({ start: l[0].start, end: l[l.length - 1].end, text: l.map((w) => w.text).join(" "), words: l }));
-}
-function srcCaptionLines() {
-  const words = transcriptWords(), key = words.length + ":" + S.draft.captions.max_words + ":" + (S.capRev || 0);
-  if (S.capKey !== key) { S.capKey = key; S.capCache = captionLines(words, S.draft.captions.max_words); }
-  return S.capCache;
 }
 function renderCapLines() {
   const words = transcriptWords();
@@ -946,16 +1134,65 @@ function layoutFrame() {
 }
 const FONTS = { sans: "'DejaVu Sans',Arial,sans-serif", serif: "'DejaVu Serif',Georgia,serif", mono: "'DejaVu Sans Mono',Menlo,monospace" };
 const CAP_POS = { top: "top:8%", center: "top:50%;transform:translateY(-50%)", lower_third: "bottom:26%", bottom: "bottom:12%" };
+// caption lines on the output timeline, per clip, switching at the middle of transitions (like render.py)
+function outCaptionLines() {
+  const words = transcriptWords(), mw = S.draft.captions.max_words;
+  const key = layout.key + "|" + words.length + ":" + mw + ":" + (S.capRev || 0);
+  if (S.outCapKey === key) return S.outCapCache;
+  const L = layout(), lines = [];
+  S.clips.forEach((c, k) => {
+    const [lo, hi] = win(k), kept = [];
+    for (const w of words) {
+      if ((w.start + w.end) / 2 < c.s || (w.start + w.end) / 2 > c.e) continue;
+      const a = Math.max(L.starts[k] + srcToLocal(k, Math.max(w.start, c.s)), lo), b = Math.min(L.starts[k] + srcToLocal(k, Math.min(w.end, c.e)), hi);
+      if (b - a > 0.03) kept.push({ start: a, end: b, text: w.text });
+    }
+    lines.push(...captionLines(kept.sort((x, y) => x.start - y.start), mw));
+  });
+  S.outCapKey = key; S.outCapCache = lines.sort((x, y) => x.start - y.start);
+  return S.outCapCache;
+}
 function drawCaptions() {
   const cap = S.draft.captions, el = $("caps");
   if (!cap.enabled || !transcriptWords().length || S.mode !== "edit") { if (el.innerHTML) el.innerHTML = ""; return; }
-  const { src } = draftToSrc(S.T), line = srcCaptionLines().find((l) => src >= l.start && src < l.end + 0.05);
+  const line = outCaptionLines().find((l) => S.T >= l.start && S.T < l.end + 0.05);
   const key = line ? line.start + JSON.stringify(cap) : "";
   if (el.dataset.key === key) return;
   el.dataset.key = key;
   if (!line) { el.innerHTML = ""; return; }
   const text = cap.uppercase ? line.text.toUpperCase() : line.text;
   el.innerHTML = `<div style="${CAP_POS[cap.position]};font-size:${cap.size * 100}cqh;color:${esc(cap.color)}"><span class="${cap.outline && !cap.box ? "outline-text" : ""}" style="${cap.box ? "background:#00000099" : ""}">${esc(text)}</span></div>`;
+}
+// camera keyframes: eased zoom/pan of the whole frame (same smoothstep as render.motion_expr)
+function motionAt(T) {
+  const ks = S.draft?.effects?.keyframes || [];
+  if (!ks.length) return { zoom: 1, x: 0.5, y: 0.5 };
+  if (T <= ks[0].time) return { ...ks[0] };
+  for (let i = 0; i < ks.length - 1; i++) {
+    const a = ks[i], b = ks[i + 1];
+    if (T < b.time && b.time - a.time > 1e-3) {
+      const u = (T - a.time) / (b.time - a.time), e = u * u * (3 - 2 * u);
+      return { zoom: a.zoom + (b.zoom - a.zoom) * e, x: a.x + (b.x - a.x) * e, y: a.y + (b.y - a.y) * e };
+    }
+  }
+  return { ...ks[ks.length - 1] };
+}
+function drawMotion() {
+  const st = $("stage"), fx = $("transfx");
+  if (S.mode !== "edit" || !S.draft) { st.style.transform = ""; fx.style.opacity = 0; return; }
+  const m = motionAt(S.T), z = Math.max(1, m.zoom);
+  st.style.transformOrigin = `${clamp(m.x, 0, 1) * 100}% ${clamp(m.y, 0, 1) * 100}%`;
+  st.style.transform = z > 1.0005 ? `scale(${z.toFixed(4)})` : "";
+  // transitions preview as a quick dip around the switch point (the render has the real effect)
+  const L = layout();
+  let op = 0, white = false;
+  for (let k = 1; k < S.clips.length; k++) {
+    if (!L.ov[k]) continue;
+    const mid = L.starts[k] + L.ov[k] / 2, h = L.ov[k] / 2, d = Math.abs(S.T - mid);
+    if (d < h) { op = Math.max(op, (1 - d / h) * (S.clips[k].transition.startsWith("fade_") ? 1 : 0.55)); white = S.clips[k].transition === "fade_white"; }
+  }
+  fx.style.background = white ? "#fff" : "#000";
+  fx.style.opacity = op.toFixed(3);
 }
 let musicFile = null;
 function syncMusic() {
@@ -1165,12 +1402,15 @@ function tick() {
       const loc = locateProxy(video.currentTime);
       if (!video.paused) {
         if (loc.end) { video.pause(); S.playing = false; setPlayIcon(false); S.T = total(); }
-        else if (loc.jump != null) { video.currentTime = loc.jump; S.T = loc.T; }   // skip cut material
-        else S.T = loc.T;
+        else if (loc.jump != null) { video.currentTime = loc.jump; S.T = loc.T; S.playK = loc.k; }   // next clip
+        else { S.T = loc.T; S.playK = loc.k; }
+        const rate = clamp(speedAt(loc.k, loc.src ?? S.clips[loc.k]?.s ?? 0), 0.0625, 16);
+        if (Math.abs(video.playbackRate - rate) > 1e-3) video.playbackRate = rate;     // clip speed and ramps
       } else if (!S.scrubbing && loc.jump == null && !loc.end) S.T = Math.abs(loc.T - S.T) < 0.08 ? S.T : loc.T;
     }
-    drawGL(); drawBlurBg(); animateTexts(); drawCaptions();
+    drawGL(); drawBlurBg(); animateTexts(); drawCaptions(); drawMotion();
   } else if (!video.seeking) {
+    drawMotion();
     S.T = video.currentTime;
     if (video.ended) { S.playing = false; setPlayIcon(false); }
   }

@@ -56,6 +56,16 @@ the middle, a multi-track timeline at the bottom (video with thumbnails, text, c
   - **Export**: MP4, WebM or GIF at full, 4K, 1080p, 720p or 480p, 24–60 fps, with high, standard or small quality.
   - All of it is also available by prompt ("add captions", "blur the background", "remove background
     noise"), mostly as instant edits.
+- **Timeline tools**:
+  - **Multiple clips**: add more videos in Media → Add clips. They join the end of the timeline; videos
+    with a different shape are letterboxed. Reorder, duplicate, split and trim clips freely.
+  - **Transitions** between clips: crossfade, fade through black or white, dissolve, wipe, slide, zoom,
+    circle, blur and pixelate (click the dot between two clips, or ask "crossfade between clips").
+  - **Clip speed and speed ramps**: give any clip its own speed (0.2–5×) and ease into or out of it for
+    slow-motion hits.
+  - **Camera keyframes**: animated zoom and pan (Ken Burns, punch-ins) in Format → Camera motion, or ask
+    "slow zoom in".
+  - The live preview uses the same timing as the render, so cuts, speeds and transitions line up.
 - **Stop** cancels a running AI plan or render at any time.
 - **Settings** (gear icon): add a Gemini or Claude key, point to an Ollama server, pick the default planner.
   Keys stay on the server and are shown masked. Missing keys, rate limits and planner errors show an alert

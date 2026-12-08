@@ -151,7 +151,7 @@ summary { cursor: pointer; color: var(--muted); }
 .draftbar > span::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #d97706; margin-right: 6px; vertical-align: 1px; }
 .screen { position: relative; min-height: 0; display: grid; place-items: center; overflow: hidden; padding: 14px; }
 .empty { display: flex; flex-direction: column; align-items: center; gap: 12px; }
-.frame { position: relative; background: #000; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+.frame { position: relative; overflow: hidden; background: #000; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
 .frame video, .frame canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .frame video { object-fit: contain; }
 .texts { position: absolute; inset: 0; pointer-events: none; overflow: hidden; container-type: size; }
@@ -224,7 +224,7 @@ a.btn.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
   .app { grid-template-columns: 56px 240px 1fr; }
   .rail button span { font-size: 9px; }
 }
-#tx_pos, #cap_pos { display: grid; grid-template-columns: 1fr 1fr; flex: 1; max-width: 190px; }
+#tx_pos, #cap_pos, #cl_ramp { display: grid; grid-template-columns: 1fr 1fr; flex: 1; max-width: 190px; }
 #tx_pos button, #cap_pos button { border: 0 !important; }
 #tx_pos button:nth-child(even), #cap_pos button:nth-child(even) { border-left: 1px solid var(--line2) !important; }
 #tx_pos button:nth-child(n+3), #cap_pos button:nth-child(n+3) { border-top: 1px solid var(--line2) !important; }
@@ -297,3 +297,20 @@ button.stop:hover:not(:disabled) { background: #fef2f2; }
 .list .item img { width: 34px; height: 22px; object-fit: contain; background: repeating-conic-gradient(#e5e7eb 0 25%, #fff 0 50%) 0 0/8px 8px; border-radius: 3px; }
 .exportopts { display: grid; grid-template-columns: 110px 1fr; gap: 7px 10px; align-items: center; font-size: 13px; margin: 12px 0 2px; }
 .exportopts label { color: var(--muted); }
+
+/* timeline pro: clips, transitions, keyframes */
+.mstage { position: absolute; inset: 0; transform-origin: 50% 50%; }
+.transfx { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: #000; }
+.trbadge { position: absolute; top: 50%; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; z-index: 3;
+  background: var(--sel); color: #fff; font-size: 11px; line-height: 18px; text-align: center; cursor: pointer; box-shadow: 0 0 0 2px #fff; }
+.trbadge.cut { background: #fff; color: var(--muted); box-shadow: 0 0 0 1px var(--line); opacity: .0; }
+.track:hover .trbadge.cut { opacity: .9; }
+.kfmark { position: absolute; top: 1px; width: 9px; height: 9px; margin-left: -4.5px; transform: rotate(45deg); background: #f59e0b;
+  border: 1px solid #fff; z-index: 4; pointer-events: none; }
+.clip .ramp { position: absolute; right: 5px; bottom: 3px; font-size: 10px; background: #f59e0b; color: #fff; padding: 0 4px; border-radius: 3px; z-index: 1; }
+.btnrow { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
+.kflist .kf { display: grid; grid-template-columns: auto 1fr auto; gap: 2px 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.kflist .kf .sl { grid-column: 1 / -1; display: grid; grid-template-columns: 44px 1fr 38px; gap: 6px; align-items: center; font-size: 11px; color: var(--muted); }
+.kflist .kf .sl input { width: 100%; }
+select.wide { width: 100%; }
+.list .item.clipitem small { margin-left: auto; }
